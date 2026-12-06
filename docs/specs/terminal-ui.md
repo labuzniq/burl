@@ -36,6 +36,7 @@ A key does the same thing in both panes.
 In the main window, going in or out selects the directory, because the main window shows only the selected one.
 In the sidebar, going in or out moves only the cursor.
 Space and Right do nothing on a file.
+On a second way to a directory, they go to that directory, and the sidebar follows.
 When the main window selects a directory, the sidebar opens the way to it and puts its cursor there.
 The footer lists only the keys that work at that moment.
 
@@ -70,6 +71,7 @@ The footer lists only the keys that work at that moment.
 | Final | `41.2 GB` |
 | Unfinished | `12.3 GB…`, dim |
 | Remembered for more than one minute | `41.2 GB  3d`, dim, with its age |
+| Remembered with a date in the future | `41.2 GB  ?`, dim |
 | Incomplete | `41.2 GB+`, and the header says how many directories could not be read |
 | Cannot be read | `no access` |
 | On another disk | `other disk`, not part of the total |
@@ -90,6 +92,8 @@ Units are decimal, as in Finder. A mark never depends on color alone.
 
 - Directories of 1 MB or more are remembered in `~/Library/Caches/burl`, readable only by the person.
 - A damaged or missing file means that nothing is remembered. It is never an error.
+- A walk that has ended forgets the directories below that it did not find. It keeps those on another disk, because it did not look there.
+- A directory that turns out to be gone or unreadable is forgotten, with everything below it.
 
 ## Notes
 

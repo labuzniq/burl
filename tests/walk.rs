@@ -69,6 +69,7 @@ struct Outcome {
     total: Measure,
     biggest: Vec<BigFile>,
     finished: Vec<(PathBuf, Size)>,
+    other_disks: Vec<PathBuf>,
 }
 
 impl Outcome {
@@ -83,6 +84,7 @@ impl Outcome {
             total: Measure::Counting(Size::default()),
             biggest: Vec::new(),
             finished: Vec::new(),
+            other_disks: Vec::new(),
             entries,
         };
         while let Measure::Counting(_) = outcome.total {
@@ -91,6 +93,7 @@ impl Outcome {
                 total,
                 biggest,
                 finished_below,
+                other_disks,
             } = next(&reports)
             else {
                 panic!("the directory was listed twice");
@@ -99,6 +102,7 @@ impl Outcome {
             outcome.total = total;
             outcome.biggest = biggest.unwrap_or(outcome.biggest);
             outcome.finished.extend(finished_below);
+            outcome.other_disks.extend(other_disks);
         }
         assert!(reports.recv_timeout(Duration::from_secs(10)).is_err());
         outcome
@@ -409,6 +413,10 @@ fn a_disk_image_that_macos_shows_inside_a_volume_is_another_disk() {
     let inside = kinds("/System/Volumes/Preboot/Cryptexes/OS/System");
     assert!(!inside.is_empty());
     assert!(inside.iter().all(|kind| *kind == Kind::Dir));
+
+    let walked = Outcome::of(Path::new("/System/Volumes/Preboot/Cryptexes"));
+    let left_out = Path::new("/System/Volumes/Preboot/Cryptexes/OS/System");
+    assert!(walked.other_disks.iter().any(|disk| disk == left_out));
 }
 
 #[test]

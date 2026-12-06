@@ -35,7 +35,8 @@ impl Walk {
     /// Then comes a `Progress` about every 50 ms with the rows that changed, until one has a
     /// `total` that is not `Counting`. If `root` cannot be read, that one is the only report.
     /// `biggest` is sorted from the largest and is `None` when it did not change.
-    /// `finished_below` has the rows too, but not `root`. All paths start with `root`.
+    /// `finished_below` has the rows too, but not `root`. `other_disks` has the directories that the
+    /// walk left out because they are on another disk. All paths start with `root`.
     ///
     /// A report that `sink` already has when the walk is dropped still runs to its end.
     pub fn start(root: PathBuf, sink: impl Fn(Report) + Send + 'static) -> Walk {
@@ -85,6 +86,7 @@ fn measure(root: &Path, sink: &impl Fn(Report), stopped: Arc<AtomicBool>) {
             total: Measure::NoAccess,
             biggest: None,
             finished_below: Vec::new(),
+            other_disks: Vec::new(),
         });
         return;
     };
@@ -156,6 +158,7 @@ impl Crew {
 struct Scanned {
     tally: Tally,
     dirs: Vec<PathBuf>,
+    other_disks: Vec<PathBuf>,
     biggest: Biggest,
 }
 
@@ -182,8 +185,10 @@ fn scan(
             What::Dir(Dir { mounted, .. }) => {
                 let path = dir.join(found.name);
                 let kind = volumes.kind(&path, mounted);
-                if kind == Kind::Dir {
-                    scanned.dirs.push(path);
+                match kind {
+                    Kind::Dir => scanned.dirs.push(path),
+                    Kind::OtherDisk => scanned.other_disks.push(path),
+                    Kind::File | Kind::SameAs(_) => {}
                 }
                 kind
             }
@@ -303,6 +308,7 @@ struct State {
     biggest: Biggest,
     biggest_changed: bool,
     finished: Vec<(PathBuf, Size)>,
+    other_disks: Vec<PathBuf>,
 }
 
 impl State {
@@ -332,6 +338,7 @@ impl State {
             biggest: root.biggest,
             biggest_changed: true,
             finished: Vec::new(),
+            other_disks: root.other_disks,
         }
     }
 
@@ -350,6 +357,7 @@ impl State {
         let Scanned {
             tally,
             dirs,
+            other_disks,
             biggest,
         } = scanned.unwrap_or_else(|error| {
             unread = error.kind() != io::ErrorKind::NotFound;
@@ -358,6 +366,7 @@ impl State {
             nothing
         });
 
+        self.other_disks.extend(other_disks);
         self.total.add(&tally);
         for (file, shared) in biggest.files {
             self.biggest_changed |= self.biggest.offer(file.bytes, shared, || file);
@@ -448,6 +457,7 @@ impl State {
                 files.map(|(file, _)| file.clone()).collect()
             }),
             finished_below: mem::take(&mut self.finished),
+            other_disks: mem::take(&mut self.other_disks),
         }
     }
 }
