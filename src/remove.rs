@@ -48,6 +48,10 @@ pub fn remove(how: How, entry: &Located) -> Result<(), Stopped> {
     .map_err(Stopped::Failed)
 }
 
+pub fn is_administrator() -> bool {
+    unsafe { libc::geteuid() == 0 }
+}
+
 /// One entry that may be removed. [`Target::new`] is the only way to make one.
 #[derive(Debug)]
 pub struct Target {
@@ -57,6 +61,7 @@ pub struct Target {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    Administrator,
     Root,
     MountPoint,
     HoldsMountPoint(PathBuf),
@@ -102,6 +107,9 @@ impl Target {
         kind: &Kind,
         mount_points: &[PathBuf],
     ) -> Result<Self, Refusal> {
+        if is_administrator() {
+            return Err(Refusal::Administrator);
+        }
         Refusal::of(kind)?;
         let path = resolve_parent(path);
         let ids = [Some(id), FileId::at(&path).ok()];
@@ -345,6 +353,9 @@ impl From<Errno> for Cause {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
+            Self::Administrator => {
+                f.write_str("burl has administrator rights now, and they are only for measuring")
+            }
             Self::Root => f.write_str("this is the root of the disk"),
             Self::MountPoint => f.write_str("a volume is mounted here"),
             Self::HoldsMountPoint(mount) => {

@@ -113,3 +113,19 @@ pub enum Report {
         other_disks: Vec<PathBuf>,
     },
 }
+
+impl Report {
+    pub fn ends_walk(&self) -> bool {
+        match self {
+            Report::Listed(_)
+            | Report::Progress {
+                total: Measure::Counting(_),
+                ..
+            } => false,
+            Report::Progress {
+                total: Measure::Final(_) | Measure::NoAccess,
+                ..
+            } => true,
+        }
+    }
+}

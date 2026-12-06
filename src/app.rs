@@ -18,6 +18,10 @@ use crate::{
 
 const REST: Duration = Duration::from_millis(150);
 const READ: Duration = Duration::from_millis(300);
+const NO_RIGHTS: &str = "No administrator rights: the password was cancelled or refused, \
+                         or this account may not use sudo.";
+const BROKE: &str =
+    "Measuring as administrator stopped before its end, so the sizes are unfinished.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WalkId(pub u64);
@@ -44,12 +48,19 @@ pub enum Input {
     Walk(WalkId, Report),
     Directories(PathBuf, io::Result<Vec<Entry>>),
     Removed(Result<(), Stopped>),
+    RightsGiven,
+    RightsRefused,
+    WalkBroke(WalkId),
     Tick,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
     StartWalk(WalkId, PathBuf),
+    /// Ask for administrator rights to measure this directory. The answer comes before any key.
+    AskAdministrator(PathBuf),
+    /// Start the walk for which the rights were just given.
+    StartAdministratorWalk(WalkId),
     StopWalk,
     ListDirectories(PathBuf),
     Remove(How, Located),
@@ -64,6 +75,7 @@ pub struct App {
     pub(crate) removal: Removal,
     pub(crate) message: Option<String>,
     home: PathBuf,
+    is_administrator: bool,
     walks: Walks,
     last_walk: WalkId,
 }
@@ -93,6 +105,7 @@ enum Walks {
     AheadRunning(WalkId, Directory),
     SelectedRunning {
         id: WalkId,
+        as_administrator: bool,
         ahead_waiting_since: Option<SystemTime>,
     },
 }
@@ -139,11 +152,17 @@ enum Action {
     Untype,
     StopAsking,
     Remove(How, Located),
+    AskAdministrator(PathBuf),
     Quit,
 }
 
 impl App {
-    pub fn new(memory: Memory, home: PathBuf, now: SystemTime) -> (App, Vec<Effect>) {
+    pub fn new(
+        memory: Memory,
+        home: PathBuf,
+        is_administrator: bool,
+        now: SystemTime,
+    ) -> (App, Vec<Effect>) {
         let app = App {
             memory,
             sidebar: Sidebar::new(),
@@ -151,6 +170,7 @@ impl App {
             removal: Removal::Idle,
             message: None,
             home,
+            is_administrator,
             walks: Walks::AheadResting { since: now },
             last_walk: WalkId(0),
         };
@@ -180,6 +200,9 @@ impl App {
                 }
             }
             Input::Removed(result) => self.removed(result, now, &mut effects),
+            Input::RightsGiven => self.measure_as_administrator(now, &mut effects),
+            Input::RightsRefused => self.message = Some(NO_RIGHTS.to_owned()),
+            Input::WalkBroke(id) => self.broke(id, &mut effects),
             Input::Tick => {}
         }
         self.measure_ahead(now, &mut effects);
@@ -262,17 +285,38 @@ impl App {
         }
     }
 
+    pub(crate) fn measuring_as_administrator(&self) -> bool {
+        matches!(
+            self.walks,
+            Walks::SelectedRunning {
+                as_administrator: true,
+                ..
+            }
+        )
+    }
+
     fn action(&self, key: Key, now: SystemTime) -> Option<Action> {
         match (key, &self.removal) {
             (Key::Interrupt, _) => Some(Action::Quit),
             (_, Removal::Idle) => match key {
                 Key::Char('t') => self.ask(How::Trash),
                 Key::Char('e') => self.ask(How::Erase),
+                Key::Char('a') => self.ask_administrator(),
                 _ => self.pane_action(key),
             },
             (_, Removal::Running(..)) => self.pane_action(key),
             (_, Removal::Asking(question)) => question.action(key, now),
         }
+    }
+
+    fn ask_administrator(&self) -> Option<Action> {
+        let directory = &self.selected.as_ref()?.directory;
+        let incomplete = match directory.total {
+            Shown::NoAccess => true,
+            total => total.size().is_some_and(|size| size.unread_dirs > 0),
+        };
+        (incomplete && !self.is_administrator && !self.measuring_as_administrator())
+            .then(|| Action::AskAdministrator(directory.path.clone()))
     }
 
     fn ask(&self, how: How) -> Option<Action> {
@@ -281,6 +325,9 @@ impl App {
             return Some(Action::Refuse(self.sidebar.cursor.clone(), Refusal::Root));
         }
         let entry = self.under_cursor()?;
+        if self.is_administrator {
+            return Some(Action::Refuse(entry.path, Refusal::Administrator));
+        }
         Some(match Refusal::of(&entry.kind) {
             Ok(()) => Action::Ask(how, entry),
             Err(refusal) => Action::Refuse(entry.path, refusal),
@@ -377,6 +424,7 @@ impl App {
                 effects.push(Effect::Remove(how, entry.clone()));
                 self.removal = Removal::Running(how, entry);
             }
+            Action::AskAdministrator(path) => effects.push(Effect::AskAdministrator(path)),
             Action::Quit => {
                 if let Removal::Running(_, entry) = &self.removal {
                     self.memory.forget(&entry.path);
@@ -407,6 +455,7 @@ impl App {
         };
         self.walks = Walks::SelectedRunning {
             id,
+            as_administrator: false,
             ahead_waiting_since: None,
         };
         match &mut self.selected {
@@ -458,6 +507,7 @@ impl App {
                 let directory = selected.directory.path.clone();
                 self.walks = Walks::SelectedRunning {
                     id: self.start_walk(directory, effects),
+                    as_administrator: false,
                     ahead_waiting_since: self.resting_since(now),
                 };
             }
@@ -478,6 +528,34 @@ impl App {
     fn type_name(&mut self, text: &str) {
         if let Some(typed) = self.typed_name() {
             typed.push_str(text);
+        }
+    }
+
+    fn measure_as_administrator(&mut self, now: SystemTime, effects: &mut Vec<Effect>) {
+        self.stop_walk(effects);
+        if let Some(selected) = &mut self.selected {
+            selected.directory.since = now;
+            self.last_walk.0 += 1;
+            effects.push(Effect::StartAdministratorWalk(self.last_walk));
+            self.walks = Walks::SelectedRunning {
+                id: self.last_walk,
+                as_administrator: true,
+                ahead_waiting_since: self.resting_since(now),
+            };
+        }
+    }
+
+    fn broke(&mut self, broken: WalkId, effects: &mut Vec<Effect>) {
+        if let Walks::SelectedRunning {
+            id,
+            ahead_waiting_since,
+            ..
+        } = self.walks
+            && id == broken
+        {
+            self.message = Some(BROKE.to_owned());
+            self.stop_walk(effects);
+            self.walks = Walks::ahead(ahead_waiting_since);
         }
     }
 
@@ -538,6 +616,7 @@ impl App {
                 Walks::SelectedRunning {
                     id: current,
                     ahead_waiting_since,
+                    ..
                 },
                 Some(selected),
             ) if *current == id => {

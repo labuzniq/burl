@@ -25,8 +25,12 @@ struct Burl {
 
 impl Burl {
     fn with_memory(memory: Memory) -> Burl {
+        Burl::start(memory, false)
+    }
+
+    fn start(memory: Memory, is_administrator: bool) -> Burl {
         let now = start();
-        let (app, effects) = App::new(memory, "/Users/ann".into(), now);
+        let (app, effects) = App::new(memory, "/Users/ann".into(), is_administrator, now);
         assert_eq!(effects, [list("/")]);
         let mut burl = Burl {
             app,
@@ -1635,4 +1639,133 @@ fn quitting_during_a_removal_does_not_remember_the_old_sizes() {
     let effects = burl.press(Key::Char('q'));
     assert_eq!(effects, [Effect::SaveMemory, Effect::Quit]);
     assert!(burl.sidebar()[2].ends_with("Users"));
+}
+
+fn incomplete(bytes: u64) -> Size {
+    Size {
+        bytes,
+        unread_dirs: 2,
+    }
+}
+
+fn administrator(burl: &mut Burl) -> Vec<Effect> {
+    let ask = Effect::AskAdministrator("/Library".into());
+    assert_eq!(burl.press(Key::Char('a')), [ask]);
+    let effects = burl.handle(Input::RightsGiven);
+    if let Some(Effect::StartAdministratorWalk(id)) = effects.last() {
+        burl.walk = *id;
+    }
+    effects
+}
+
+#[test]
+fn a_is_offered_only_when_the_selected_directory_could_not_be_read_in_full() {
+    let offered = |burl: &Burl| burl.footer().contains("a administrator");
+    let mut burl = Burl::new();
+    assert!(!offered(&burl));
+    assert_eq!(burl.press(Key::Char('a')), []);
+
+    let mut burl = Burl::selected("/Library", vec![dir("Fonts")]);
+    burl.report(progress(&[], counting(GB)));
+    assert!(!offered(&burl));
+    assert_eq!(burl.press(Key::Char('a')), []);
+    burl.report(progress(&[], Measure::Counting(incomplete(GB))));
+    assert!(offered(&burl));
+    burl.report(progress(&[], Measure::Final(incomplete(GB))));
+    assert!(offered(&burl));
+
+    let mut burl = Burl::selected("/Library", vec![]);
+    burl.report(progress(&[], Measure::NoAccess));
+    assert!(offered(&burl));
+    administrator(&mut burl);
+    assert!(!offered(&burl));
+}
+
+#[test]
+fn administrator_rights_replace_the_walk_and_its_sizes_are_remembered() {
+    let mut burl = Burl::in_main("/Library", vec![dir("Fonts"), dir("secret")]);
+    let locked = [(0, done(GB)), (1, Measure::NoAccess)];
+    burl.report(progress(&locked, Measure::Counting(incomplete(GB))));
+    let old_walk = burl.walk;
+    let effects = administrator(&mut burl);
+    let started = Effect::StartAdministratorWalk(burl.walk);
+    assert_eq!(effects, [Effect::StopWalk, started]);
+    assert!(burl.has("measuring as administrator"));
+
+    burl.handle(Input::Walk(old_walk, progress(&[], done(9 * GB))));
+    burl.report(Report::Listed(vec![dir("Fonts"), dir("secret")]));
+    let rows = [(0, done(GB)), (1, done(5 * GB))];
+    let effects = burl.report(progress(&rows, done(6 * GB)));
+    assert_eq!(effects, [Effect::SaveMemory]);
+    assert_eq!(burl.rows(), ["›secret/ 5.0 GB", "Fonts/ 1.0 GB"]);
+    assert!(burl.sidebar()[1].ends_with("6.0 GB"));
+    assert!(!burl.has("administrator"));
+}
+
+#[test]
+fn without_rights_the_walk_goes_on_and_one_line_says_why() {
+    let mut burl = Burl::in_main("/Library", vec![dir("Fonts")]);
+    burl.report(progress(&[], Measure::Counting(incomplete(GB))));
+    burl.press(Key::Char('a'));
+    assert_eq!(burl.handle(Input::RightsRefused), []);
+    assert!(burl.has("the password was cancelled or refused"));
+    burl.report(progress(
+        &[(0, done(2 * GB))],
+        Measure::Final(incomplete(2 * GB)),
+    ));
+    assert!(burl.main()[0].ends_with("2.0 GB+"));
+    burl.press(Key::Up);
+    assert!(!burl.has("password"));
+}
+
+#[test]
+fn a_broken_administrator_walk_leaves_unfinished_sizes() {
+    let mut burl = Burl::in_main("/Library", vec![dir("Fonts")]);
+    burl.report(progress(&[], Measure::NoAccess));
+    let old_walk = burl.walk;
+    administrator(&mut burl);
+    burl.report(Report::Listed(vec![dir("Fonts")]));
+    burl.report(progress(&[(0, counting(GB))], counting(GB)));
+    assert_eq!(burl.handle(Input::WalkBroke(old_walk)), []);
+    assert!(burl.has("measuring as administrator"));
+
+    let effects = burl.handle(Input::WalkBroke(burl.walk));
+    assert_eq!(effects, [Effect::StopWalk]);
+    assert!(burl.has("Measuring as administrator stopped before its end"));
+    assert!(!burl.has("· measuring"));
+    assert_eq!(burl.rows(), ["›Fonts/ 1.0 GB…"]);
+    assert!(burl.main()[0].ends_with("1.0 GB…"));
+    assert!(!burl.sidebar()[1].contains("GB"));
+}
+
+#[test]
+fn moving_on_and_quitting_stop_an_administrator_walk() {
+    let mut burl = Burl::selected("/Library", vec![]);
+    burl.report(progress(&[], Measure::NoAccess));
+    administrator(&mut burl);
+    burl.press(Key::Down);
+    let effects = burl.press(SPACE);
+    assert_eq!(effects, [Effect::StopWalk, burl.start_of("/Users")]);
+
+    let mut burl = Burl::selected("/Library", vec![]);
+    burl.report(progress(&[], Measure::NoAccess));
+    administrator(&mut burl);
+    let stop = [Effect::StopWalk, Effect::SaveMemory, Effect::Quit];
+    assert_eq!(burl.press(Key::Char('q')), stop);
+}
+
+#[test]
+fn nothing_is_removed_when_burl_itself_has_administrator_rights() {
+    for key in [Key::Char('t'), Key::Char('e')] {
+        let mut burl = Burl::start(Memory::default(), true);
+        burl.press(Key::Down);
+        assert_eq!(burl.press(key), []);
+        assert!(burl.has("burl does not remove /Library: burl has administrator rights now"));
+        assert!(!burl.footer().contains("erase"));
+        assert_eq!(burl.press(Key::Char('y')), []);
+
+        burl.press(SPACE);
+        burl.report(progress(&[], Measure::NoAccess));
+        assert_eq!(burl.press(Key::Char('a')), []);
+    }
 }

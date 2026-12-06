@@ -1,4 +1,5 @@
 pub mod access;
+pub mod administrator;
 pub mod app;
 mod directory;
 mod disk;
