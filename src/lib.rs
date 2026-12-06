@@ -5,6 +5,7 @@ mod disk;
 pub mod listing;
 pub mod memory;
 pub mod model;
+pub mod runtime;
 mod sidebar;
 pub mod view;
 pub mod volumes;

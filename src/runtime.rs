@@ -1,0 +1,168 @@
+use std::{
+    io, iter, panic,
+    path::PathBuf,
+    process,
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+use ratatui::{
+    DefaultTerminal,
+    crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+};
+use signal_hook::{
+    consts::{SIGHUP, SIGINT, SIGTERM},
+    iterator::Signals,
+};
+
+use crate::{
+    app::{App, Effect, Input, Key},
+    listing,
+    memory::Memory,
+    view,
+    walk::Walk,
+};
+
+const FRAME: Duration = Duration::from_millis(33);
+const AGES: Duration = Duration::from_secs(10);
+
+pub fn run() -> io::Result<()> {
+    end_on_any_panic();
+    let (sender, inputs) = mpsc::channel();
+    send_signals(sender.clone())?;
+    let terminal = ratatui::try_init()?;
+    thread::spawn({
+        let sender = sender.clone();
+        move || send_keys(&sender)
+    });
+    let result = run_app(terminal, sender, &inputs);
+    ratatui::restore();
+    result
+}
+
+fn end_on_any_panic() {
+    let print = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        print(info);
+        process::exit(101);
+    }));
+}
+
+fn send_signals(sender: Sender<Input>) -> io::Result<()> {
+    let mut signals = Signals::new([SIGHUP, SIGINT, SIGTERM])?;
+    thread::spawn(move || {
+        for _ in signals.forever() {
+            let _ = sender.send(Input::Key(Key::Interrupt));
+        }
+    });
+    Ok(())
+}
+
+fn send_keys(sender: &Sender<Input>) {
+    loop {
+        let input = match event::read() {
+            Ok(Event::Key(event)) => key(event).map(Input::Key),
+            Ok(Event::Resize(..)) => Some(Input::Tick),
+            Ok(_) => None,
+            Err(_) => Some(Input::Key(Key::Interrupt)),
+        };
+        let ends = matches!(input, Some(Input::Key(Key::Interrupt)));
+        if input.is_some_and(|input| sender.send(input).is_err()) || ends {
+            return;
+        }
+    }
+}
+
+fn key(event: KeyEvent) -> Option<Key> {
+    if event.kind == KeyEventKind::Release {
+        return None;
+    }
+    let control = event.modifiers.contains(KeyModifiers::CONTROL);
+    match event.code {
+        KeyCode::Char('c') if control => Some(Key::Interrupt),
+        KeyCode::Char(char) if (event.modifiers - KeyModifiers::SHIFT).is_empty() => {
+            Some(Key::Char(char))
+        }
+        KeyCode::Up => Some(Key::Up),
+        KeyCode::Down => Some(Key::Down),
+        KeyCode::Left => Some(Key::Left),
+        KeyCode::Right => Some(Key::Right),
+        KeyCode::Tab => Some(Key::Tab),
+        _ => None,
+    }
+}
+
+fn run_app(
+    mut terminal: DefaultTerminal,
+    sender: Sender<Input>,
+    inputs: &Receiver<Input>,
+) -> io::Result<()> {
+    let file = Memory::file();
+    let memory = file.as_deref().map(Memory::load).unwrap_or_default();
+    let (mut app, effects) = App::new(memory, SystemTime::now());
+    let mut hands = Hands {
+        sender,
+        file,
+        walk: None,
+    };
+    for effect in effects {
+        hands.perform(effect, &app);
+    }
+    let mut waiting_to_draw = true;
+    let mut drawn = Instant::now();
+    loop {
+        let mut wait = app.rest_left(SystemTime::now()).unwrap_or(AGES);
+        if waiting_to_draw {
+            wait = wait.min(FRAME.saturating_sub(drawn.elapsed()));
+        }
+        let first = inputs.recv_timeout(wait).unwrap_or(Input::Tick);
+        let mut pressed = false;
+        for input in iter::once(first).chain(inputs.try_iter()) {
+            pressed |= matches!(input, Input::Key(_));
+            for effect in app.handle(input, SystemTime::now()) {
+                if effect == Effect::Quit {
+                    return Ok(());
+                }
+                hands.perform(effect, &app);
+            }
+        }
+        waiting_to_draw = !pressed && drawn.elapsed() < FRAME;
+        if !waiting_to_draw {
+            terminal.draw(|frame| view::draw(frame, &app, SystemTime::now()))?;
+            drawn = Instant::now();
+        }
+    }
+}
+
+struct Hands {
+    sender: Sender<Input>,
+    file: Option<PathBuf>,
+    walk: Option<Walk>,
+}
+
+impl Hands {
+    fn perform(&mut self, effect: Effect, app: &App) {
+        let sender = self.sender.clone();
+        match effect {
+            Effect::StartWalk(id, path) => {
+                self.walk = Some(Walk::start(path, move |report| {
+                    let _ = sender.send(Input::Walk(id, report));
+                }));
+            }
+            Effect::StopWalk => self.walk = None,
+            Effect::ListDirectories(path) => {
+                thread::spawn(move || {
+                    let listed = listing::directories(&path);
+                    let _ = sender.send(Input::Directories(path, listed));
+                });
+            }
+            Effect::SaveMemory => {
+                if let Some(file) = &self.file {
+                    let _ = app.memory.save(file);
+                }
+            }
+            Effect::Quit => {}
+        }
+    }
+}

@@ -36,6 +36,7 @@ dependencies = [
  "libc",
  "ratatui",
  "serde",
+ "signal-hook",
  "tempfile",
  "unicode-segmentation",
  "unicode-width",
