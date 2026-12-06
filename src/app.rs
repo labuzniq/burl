@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     io, mem,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -176,7 +176,7 @@ impl App {
                 let path = &self.sidebar.cursor;
                 let is_selected = selected.as_ref().is_some_and(|s| s.directory.path == *path);
                 let runs = is_selected && self.measuring_selected();
-                (!runs).then(|| Action::Select(path.clone()))
+                (!runs).then(|| Action::Select(self.sidebar.directory().to_owned()))
             }
             (Key::Up, _) => self.sidebar.beside(-1).map(Action::PointInSidebar),
             (Key::Down, _) => self.sidebar.beside(1).map(Action::PointInSidebar),
@@ -195,10 +195,16 @@ impl App {
                 self.sidebar.cursor = path;
                 self.sidebar_moved(now, effects);
             }
-            Action::OpenInSidebar => match self.sidebar.enter() {
-                Some(path) => effects.push(Effect::ListDirectories(path)),
-                None => self.sidebar_moved(now, effects),
-            },
+            Action::OpenInSidebar => {
+                let directory = self.sidebar.directory().to_owned();
+                if directory != self.sidebar.cursor {
+                    self.reveal(&directory, effects);
+                }
+                match self.sidebar.enter() {
+                    Some(path) => effects.push(Effect::ListDirectories(path)),
+                    None => self.sidebar_moved(now, effects),
+                }
+            }
             Action::CloseInSidebar(path) => {
                 self.sidebar.leave_to(path);
                 self.sidebar_moved(now, effects);
@@ -240,9 +246,7 @@ impl App {
         now: SystemTime,
         effects: &mut Vec<Effect>,
     ) {
-        let lists = self.sidebar.reveal(&path);
-        effects.extend(lists.into_iter().map(Effect::ListDirectories));
-
+        self.reveal(&path, effects);
         let (id, directory) = match mem::replace(&mut self.walks, Walks::Quiet) {
             Walks::AheadRunning(id, directory) if directory.path == path => (id, directory),
             walks => {
@@ -271,6 +275,11 @@ impl App {
         }
     }
 
+    fn reveal(&mut self, path: &Path, effects: &mut Vec<Effect>) {
+        let lists = self.sidebar.reveal(path);
+        effects.extend(lists.into_iter().map(Effect::ListDirectories));
+    }
+
     fn start_walk(&mut self, path: PathBuf, effects: &mut Vec<Effect>) -> WalkId {
         self.last_walk.0 += 1;
         effects.push(Effect::StartWalk(self.last_walk, path));
@@ -285,8 +294,8 @@ impl App {
     }
 
     fn sidebar_moved(&mut self, now: SystemTime, effects: &mut Vec<Effect>) {
-        let selected = self.selected.as_ref().map(|s| &s.directory.path);
-        let since = (selected != Some(&self.sidebar.cursor)).then_some(now);
+        let selected = self.selected.as_ref().map(|s| s.directory.path.as_path());
+        let since = (selected != Some(self.sidebar.directory())).then_some(now);
         if let Walks::SelectedRunning {
             ahead_waiting_since,
             ..
@@ -301,7 +310,7 @@ impl App {
 
     fn measure_ahead(&mut self, now: SystemTime, effects: &mut Vec<Effect>) {
         if self.rest_left(now) == Some(Duration::ZERO) {
-            let path = self.sidebar.cursor.clone();
+            let path = self.sidebar.directory().to_owned();
             let id = self.start_walk(path.clone(), effects);
             self.walks = Walks::AheadRunning(id, Directory::new(path, &self.memory, now));
         }
@@ -347,8 +356,13 @@ impl Selected {
             }
             Key::Right | Key::Char(' ') if self.view == View::Inside => {
                 let row = self.directory.rows.as_ref()?.get(self.cursor()?)?;
-                let path = self.directory.path.join(&row.entry.name);
-                (row.entry.kind != Kind::File).then_some(Action::Select(path))
+                match &row.entry.kind {
+                    Kind::File => None,
+                    Kind::SameAs(path) => Some(Action::Select(path.clone())),
+                    Kind::Dir | Kind::OtherDisk => {
+                        Some(Action::Select(self.directory.path.join(&row.entry.name)))
+                    }
+                }
             }
             Key::Left => {
                 let parent = self.directory.path.parent()?;

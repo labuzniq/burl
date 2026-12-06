@@ -36,6 +36,7 @@ A key does the same thing in both panes.
 In the main window, going in or out selects the directory, because the main window shows only the selected one.
 In the sidebar, going in or out moves only the cursor.
 Space and Right do nothing on a file.
+On a second way to a directory, they go to that directory, and the sidebar follows.
 When the main window selects a directory, the sidebar opens the way to it and puts its cursor there.
 The footer lists only the keys that work at that moment.
 

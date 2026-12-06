@@ -441,6 +441,48 @@ fn going_in_from_the_main_window_moves_the_sidebar() {
 }
 
 #[test]
+fn a_second_way_to_a_directory_leads_to_that_directory_from_the_main_window() {
+    for key in [Key::Right, SPACE] {
+        let twin = (entry("twin", Kind::SameAs("/Users/ann".into())), None);
+        let mut burl = Burl::in_main("/Library", vec![twin]);
+        let effects = burl.press(key);
+        let start = burl.start_of("/Users/ann");
+        assert_eq!(effects, [list("/Users"), Effect::StopWalk, start]);
+        assert!(burl.main()[0].starts_with(" /Users/ann "));
+        burl.listed("/Users", &["ann", "ben"]);
+        assert_eq!(burl.tree()[2..5], [" Users", "›  ann", "   ben"]);
+    }
+}
+
+#[test]
+fn a_second_way_to_a_directory_leads_to_that_directory_from_the_sidebar() {
+    let on_twin = || {
+        let mut burl = Burl::new();
+        let twin = entry("twin", Kind::SameAs("/Users/ann".into()));
+        burl.press(Key::Down);
+        burl.press(Key::Right);
+        burl.handle(Input::Directories("/Library".into(), Ok(vec![twin])));
+        let effects = burl.wait(150);
+        assert_eq!(effects, [burl.start_of("/Users/ann")]);
+        assert_eq!(burl.tree()[2], "›  twin");
+        burl
+    };
+
+    let mut burl = on_twin();
+    assert_eq!(burl.press(SPACE), [list("/Users")]);
+    burl.listed("/Users", &["ann", "ben"]);
+    assert_eq!(burl.sidebar_cursor(), "ann");
+    assert!(burl.main()[0].starts_with(" /Users/ann "));
+
+    let mut burl = on_twin();
+    let effects = burl.press(Key::Right);
+    assert_eq!(effects, [list("/Users"), list("/Users/ann")]);
+    burl.listed("/Users", &["ann", "ben"]);
+    burl.listed("/Users/ann", &["code"]);
+    assert_eq!(burl.tree()[3..6], [" Users", "   ann", "›    code"]);
+}
+
+#[test]
 fn going_out_of_the_main_window_lands_on_the_directory_that_was_left() {
     let mut burl = Burl::in_main("/Users/ann", vec![]);
     let effects = burl.press(Key::Left);

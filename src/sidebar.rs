@@ -69,6 +69,21 @@ impl Sidebar {
         }
     }
 
+    fn entry(&self, path: &Path) -> Option<&Entry> {
+        let name = path.file_name()?;
+        match self.open.get(path.parent()?)? {
+            Branch::Listed(entries) => entries.iter().find(|entry| entry.name == name),
+            _ => None,
+        }
+    }
+
+    pub fn directory(&self) -> &Path {
+        match self.entry(&self.cursor).map(|entry| &entry.kind) {
+            Some(Kind::SameAs(path)) => path,
+            _ => &self.cursor,
+        }
+    }
+
     pub fn beside(&self, by: isize) -> Option<PathBuf> {
         let mut lines = self.lines();
         let index = lines.iter().position(|line| line.path == self.cursor)?;
