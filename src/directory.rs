@@ -16,6 +16,7 @@ pub(crate) struct Directory {
     pub rows: Option<Rows>,
     pub biggest: Vec<BigFile>,
     pub since: SystemTime,
+    other_disks: Vec<PathBuf>,
 }
 
 pub(crate) struct Rows {
@@ -44,6 +45,7 @@ impl Directory {
             rows: None,
             biggest: Vec::new(),
             since: now,
+            other_disks: Vec::new(),
         }
     }
 
@@ -62,6 +64,7 @@ impl Directory {
                 };
                 self.rows = Some(Rows::new(entries.into_iter().map(row).collect()));
                 self.biggest.clear();
+                self.other_disks.clear();
                 false
             }
             Report::Progress {
@@ -69,6 +72,7 @@ impl Directory {
                 total,
                 biggest,
                 finished_below,
+                other_disks,
             } => {
                 let mut finished = finished_below;
                 if let Some(rows) = self.rows.as_mut().filter(|_| !changed.is_empty()) {
@@ -93,10 +97,11 @@ impl Directory {
                 for (path, size) in finished {
                     memory.record(self.path.join(path), Remembered { size, at: now });
                 }
+                self.other_disks.extend(other_disks);
                 match total {
                     Measure::Counting(_) => false,
                     Measure::Final(_) => {
-                        memory.forget_unseen(&self.path, self.since);
+                        memory.forget_unseen(&self.path, self.since, &self.other_disks);
                         true
                     }
                     Measure::NoAccess => {

@@ -50,15 +50,18 @@ impl Memory {
         for above in path.ancestors() {
             self.sizes.remove(above.as_os_str());
         }
-        self.forget_below(path, |_| true);
+        self.forget_below(path, |_, _| true);
     }
 
     /// Forgets the directories below `path` that a walk which began at `since` did not find.
-    pub fn forget_unseen(&mut self, path: &Path, since: SystemTime) {
-        self.forget_below(path, |remembered| remembered.at < since);
+    /// Those on `other_disks` stay, because the walk did not look there.
+    pub fn forget_unseen(&mut self, path: &Path, since: SystemTime, other_disks: &[PathBuf]) {
+        self.forget_below(path, |below, remembered| {
+            remembered.at < since && !other_disks.iter().any(|disk| below.starts_with(disk))
+        });
     }
 
-    fn forget_below(&mut self, path: &Path, goes: impl Fn(&Remembered) -> bool) {
+    fn forget_below(&mut self, path: &Path, goes: impl Fn(&Path, &Remembered) -> bool) {
         let mut below = path.as_os_str().to_owned();
         if path.parent().is_some() {
             below.push("/");
@@ -68,7 +71,7 @@ impl Memory {
             .sizes
             .range::<OsStr, _>(from)
             .take_while(|(path, _)| path.as_bytes().starts_with(below.as_bytes()))
-            .filter(|(_, remembered)| goes(remembered))
+            .filter(|(path, remembered)| goes(Path::new(path), remembered))
             .map(|(path, _)| path.clone())
             .collect();
         for path in gone {
@@ -275,9 +278,9 @@ mod tests {
             ("/a/new", 1, 9),
             ("/b", 1, 5),
         ]);
-        sizes.forget_unseen(Path::new("/a"), seconds(8));
+        sizes.forget_unseen(Path::new("/a"), seconds(8), &[]);
         assert_eq!(paths(&sizes), ["/a", "/a/new", "/b"]);
-        sizes.forget_unseen(Path::new("/"), seconds(8));
+        sizes.forget_unseen(Path::new("/"), seconds(8), &[]);
         assert_eq!(paths(&sizes), ["/a/new"]);
     }
 }

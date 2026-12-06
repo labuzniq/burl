@@ -228,6 +228,7 @@ fn progress(rows: &[(u32, Measure)], total: Measure) -> Report {
         total,
         biggest: None,
         finished_below: vec![],
+        other_disks: vec![],
     }
 }
 
@@ -242,6 +243,7 @@ fn biggest(files: &[(&str, u64)], total: Measure) -> Report {
         total,
         biggest: Some(files.iter().map(file).collect()),
         finished_below: vec![],
+        other_disks: vec![],
     }
 }
 
@@ -644,11 +646,42 @@ fn directories_deep_below_a_walk_are_remembered() {
         total: counting(GB),
         biggest: None,
         finished_below: vec![("/Users/ann/code".into(), size(GB))],
+        other_disks: vec![],
     });
     burl.press(Key::Tab);
     burl.press(Key::Right);
     burl.report(Report::Listed(vec![dir("code"), dir("new")]));
     assert_eq!(burl.rows(), ["›code/ 1.0 GB", "new/ …"]);
+}
+
+#[test]
+fn a_walk_keeps_the_remembered_sizes_of_other_disks() {
+    let memory = [
+        ("/Volumes/Stick", 6 * GB, DAY),
+        ("/Volumes/Stick/films", 5 * GB, DAY),
+        ("/Volumes/Gone", 4 * GB, DAY),
+    ];
+    let mut burl = Burl::with_memory(remember(&memory));
+    burl.press(SPACE);
+    burl.report(Report::Listed(vec![dir("Volumes")]));
+    let mut found = progress(&[], counting(0));
+    if let Report::Progress { other_disks, .. } = &mut found {
+        other_disks.push("/Volumes/Stick".into());
+    }
+    burl.report(found);
+    burl.report(progress(&[(0, done(0))], done(0)));
+    burl.press(Key::Tab);
+    burl.press(Key::Right);
+    burl.report(Report::Listed(vec![
+        (entry("Stick", Kind::OtherDisk), None),
+        dir("Gone"),
+    ]));
+    assert_eq!(burl.rows(), ["›Gone/ …", "Stick/ other disk"]);
+    burl.press(Key::Down);
+    burl.press(Key::Right);
+    assert!(burl.main()[0].ends_with("6.0 GB  1d"));
+    burl.report(Report::Listed(vec![dir("films")]));
+    assert_eq!(burl.rows(), ["›films/ 5.0 GB 1d"]);
 }
 
 #[test]

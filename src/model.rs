@@ -93,5 +93,6 @@ pub enum Report {
         total: Measure,
         biggest: Option<Vec<BigFile>>,
         finished_below: Vec<(PathBuf, Size)>,
+        other_disks: Vec<PathBuf>,
     },
 }
