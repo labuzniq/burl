@@ -1,12 +1,13 @@
 use std::{
     error,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fmt, io,
     os::{
-        fd::{AsFd, BorrowedFd},
-        unix::ffi::OsStrExt,
+        fd::{AsFd, BorrowedFd, OwnedFd},
+        unix::ffi::OsStringExt,
     },
     path::{self, Path, PathBuf},
+    vec,
 };
 
 use objc2_foundation::{NSFileManager, NSURL};
@@ -168,15 +169,14 @@ pub fn erase(target: Target) -> Result<(), Failure> {
     let stat = target.stat()?;
     let mut eraser = Eraser {
         device: stat.st_dev,
+        path: target.path,
         erased_any: false,
     };
-    eraser
-        .erase(CWD, &target.path, &target.path, &stat)
-        .map_err(|(path, cause)| Failure {
-            path,
-            cause,
-            partly_gone: eraser.erased_any,
-        })
+    eraser.erase(&stat).map_err(|cause| Failure {
+        path: eraser.path,
+        cause,
+        partly_gone: eraser.erased_any,
+    })
 }
 
 /// Says whether the person typed the name of the entry.
@@ -210,64 +210,105 @@ pub fn shown_name(name: &OsStr) -> String {
 
 struct Eraser {
     device: i32,
+    path: PathBuf,
     erased_any: bool,
 }
 
+struct Level {
+    identity: (i32, u64),
+    names: vec::IntoIter<OsString>,
+}
+
 impl Eraser {
-    fn erase(
+    fn erase(&mut self, stat: &Stat) -> Result<(), Cause> {
+        let target = self.path.clone();
+        if !is_dir(stat) {
+            return self.unlink(CWD, &target, AtFlags::empty());
+        }
+        let mut dir = open(CWD, &target, identity(stat))?;
+        let mut levels = vec![Level::read(&dir, stat)?];
+        while let Some(level) = levels.last_mut() {
+            if let Some(name) = level.names.next() {
+                self.path.push(&name);
+                if let Some((below, level)) = unless_gone(self.enter_or_unlink(&dir, &name))? {
+                    dir = below;
+                    levels.push(level);
+                    continue;
+                }
+            } else {
+                levels.pop();
+                let Some(above) = levels.last() else {
+                    break;
+                };
+                dir = open(&dir, "..".as_ref(), above.identity)?;
+                let name = self.path.file_name().unwrap_or_default().to_owned();
+                unless_gone(self.unlink(dir.as_fd(), name.as_ref(), AtFlags::REMOVEDIR))?;
+            }
+            self.path.pop();
+        }
+        self.unlink(CWD, &target, AtFlags::REMOVEDIR)
+    }
+
+    fn enter_or_unlink(
         &mut self,
-        parent: BorrowedFd,
-        name: &Path,
-        path: &Path,
-        stat: &Stat,
-    ) -> Result<(), (PathBuf, Cause)> {
-        let failed = |cause| (path.to_owned(), cause);
+        dir: &OwnedFd,
+        name: &OsStr,
+    ) -> Result<Option<(OwnedFd, Level)>, Cause> {
+        let stat = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
         if stat.st_dev != self.device {
-            return Err(failed(Cause::OtherVolume));
+            return Err(Cause::OtherVolume);
         }
-        let mut flags = AtFlags::empty();
-        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-            self.empty(parent, name, path, stat)?;
-            flags = AtFlags::REMOVEDIR;
+        if !is_dir(&stat) {
+            self.unlink(dir.as_fd(), name.as_ref(), AtFlags::empty())?;
+            return Ok(None);
         }
-        unlinkat(parent, name, flags).map_err(|error| failed(error.into()))?;
+        let below = open(dir, name.as_ref(), identity(&stat))?;
+        let level = Level::read(&below, &stat)?;
+        Ok(Some((below, level)))
+    }
+
+    fn unlink(&mut self, dir: BorrowedFd, name: &Path, flags: AtFlags) -> Result<(), Cause> {
+        unlinkat(dir, name, flags)?;
         self.erased_any = true;
         Ok(())
     }
+}
 
-    fn empty(
-        &mut self,
-        parent: BorrowedFd,
-        name: &Path,
-        path: &Path,
-        stat: &Stat,
-    ) -> Result<(), (PathBuf, Cause)> {
-        let failed = |error: Errno| (path.to_owned(), error.into());
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let dir = openat(parent, name, flags, Mode::empty()).map_err(failed)?;
-        if identity(&fstat(&dir).map_err(failed)?) != identity(stat) {
-            return Err((path.to_owned(), Cause::Replaced));
-        }
-        let entries: Vec<_> = Dir::read_from(&dir)
-            .and_then(Iterator::collect::<Result<_, _>>)
-            .map_err(failed)?;
-        for entry in entries {
-            let name = Path::new(OsStr::from_bytes(entry.file_name().to_bytes()));
-            if name == Path::new(".") || name == Path::new("..") {
-                continue;
-            }
-            let path = path.join(name);
-            let erased = match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) => self.erase(dir.as_fd(), name, &path, &stat),
-                Err(error) => Err((path, error.into())),
-            };
-            match erased {
-                Err((_, Cause::Io(error))) if error.kind() == io::ErrorKind::NotFound => {}
-                erased => erased?,
+impl Level {
+    fn read(dir: &OwnedFd, stat: &Stat) -> Result<Level, Cause> {
+        let mut names = Vec::new();
+        for entry in Dir::read_from(dir)? {
+            let name = entry?.file_name().to_bytes().to_owned();
+            if name != b"." && name != b".." {
+                names.push(OsString::from_vec(name));
             }
         }
-        Ok(())
+        Ok(Level {
+            identity: identity(stat),
+            names: names.into_iter(),
+        })
     }
+}
+
+fn open(dir: impl AsFd, name: &Path, expected: (i32, u64)) -> Result<OwnedFd, Cause> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let opened = openat(dir, name, flags, Mode::empty())?;
+    if identity(&fstat(&opened)?) == expected {
+        Ok(opened)
+    } else {
+        Err(Cause::Replaced)
+    }
+}
+
+fn unless_gone<T: Default>(result: Result<T, Cause>) -> Result<T, Cause> {
+    match result {
+        Err(Cause::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        result => result,
+    }
+}
+
+fn is_dir(stat: &Stat) -> bool {
+    FileType::from_raw_mode(stat.st_mode) == FileType::Directory
 }
 
 fn resolve_parent(path: &Path) -> PathBuf {

@@ -8,6 +8,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::Command,
+    thread,
 };
 
 use burl::{
@@ -15,6 +16,10 @@ use burl::{
     remove::{
         Cause, How, Refusal, Stopped, Target, erase, name_matches, remove, shown_name, trash,
     },
+};
+use rustix::{
+    fs::{CWD, Mode, OFlags, mkdirat, openat},
+    process::{Resource, getrlimit, setrlimit},
 };
 use tempfile::TempDir;
 
@@ -187,6 +192,30 @@ fn erases_a_nested_tree_and_nothing_beside_it() {
 
     assert!(!exists(&tree));
     assert!(exists(&outside));
+}
+
+#[test]
+fn erases_a_tree_that_is_deeper_than_the_open_files_and_the_stack_allow() {
+    let (_temp, root) = temp();
+    let tree = root.join("tree");
+    fs::create_dir(&tree).unwrap();
+    let mut below = openat(CWD, &tree, OFlags::RDONLY, Mode::empty()).unwrap();
+    for _ in 0..600 {
+        mkdirat(&below, "d", Mode::RWXU).unwrap();
+        mkdirat(&below, "e", Mode::RWXU).unwrap();
+        below = openat(&below, "d", OFlags::RDONLY, Mode::empty()).unwrap();
+    }
+    drop(below);
+    let target = target(&tree);
+
+    let mut open_files = getrlimit(Resource::Nofile);
+    open_files.current = Some(256);
+    setrlimit(Resource::Nofile, open_files).unwrap();
+    let small_stack = thread::Builder::new().stack_size(128 * 1024);
+    let erased = small_stack.spawn(|| erase(target)).unwrap();
+
+    erased.join().unwrap().unwrap();
+    assert!(!exists(&tree));
 }
 
 #[test]
