@@ -102,11 +102,14 @@ fn draw_sidebar(buffer: &mut Buffer, area: Rect, app: &App, now: SystemTime) {
 
     let step = if width < 24 { 1 } else { 2 };
     let indent = |depth: usize| depth.saturating_sub(1) * step;
-    let hidden_indent = indent(lines[cursor].depth).saturating_sub(width / 3);
+    let deepest = width - 1 - READABLE_NAME;
+    let hidden_indent = indent(lines[cursor].depth).saturating_sub((width / 3).min(deepest - step));
 
     let visible = scrolled(lines.len(), cursor, area.height);
     for ((index, line), row) in lines.iter().enumerate().skip(visible).zip(area.rows()) {
-        let indent = indent(line.depth).saturating_sub(hidden_indent);
+        let indent = indent(line.depth)
+            .saturating_sub(hidden_indent)
+            .min(deepest);
         let is_selected = selected == Some(&line.path);
         let gutter = match (index == cursor, is_selected) {
             (true, _) => "›",

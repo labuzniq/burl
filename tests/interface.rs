@@ -863,6 +863,40 @@ fn control_characters_in_a_name_never_reach_the_terminal() {
 }
 
 #[test]
+fn every_row_of_a_deep_sidebar_shows_a_readable_name() {
+    let below: Vec<String> = (10..40).map(|i| format!("folder {i}!")).collect();
+    let mut burl = Burl::new();
+    burl.press(Key::Down);
+    let mut path = PathBuf::from("/Library");
+    for name in &below {
+        burl.press(Key::Right);
+        burl.listed(path.to_str().unwrap(), &[name]);
+        path.push(name);
+    }
+    let mut names = vec!["/", "Library"];
+    names.extend(below.iter().map(String::as_str));
+    names.extend(["Users", "opt"]);
+    for cursor in (1..names.len() - 2).rev() {
+        for (width, height) in [(60, 15), (99, 30), (120, 35), (200, 50)] {
+            let screen = lines(&burl.buffer(width, height));
+            let sidebar = screen.iter().filter_map(|line| line.split_once('│'));
+            let rows: Vec<&str> = sidebar.map(|(row, _)| row.trim_end()).collect();
+            let name = |row: &&str| row.trim_start_matches(['›', ' ']).to_owned();
+            let shown: Vec<String> = rows.iter().map(name).filter(|n| !n.is_empty()).collect();
+            let place = rows.iter().position(|row| row.starts_with('›')).unwrap();
+            let first = cursor - place;
+            assert_eq!(shown, names[first..][..shown.len()], "{width}x{height}");
+
+            let indent = |row: &str| row.chars().count() - name(&row).chars().count();
+            if cursor + 1 < names.len() - 2 && place + 1 < shown.len() {
+                assert!(indent(rows[place]) < indent(rows[place + 1]));
+            }
+        }
+        burl.press(Key::Up);
+    }
+}
+
+#[test]
 fn long_names_are_shortened_in_the_middle() {
     let name = format!("begin {} end.mov", "夏".repeat(80));
     let burl = Burl::selected("/Users", vec![file(&name, GB)]);
