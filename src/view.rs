@@ -16,6 +16,7 @@ use crate::{
     directory::{BigRow, Shown},
     model::Kind,
     remove::{How, shown_name},
+    sidebar,
 };
 
 const SMALLEST: (u16, u16) = (60, 15);
@@ -48,6 +49,8 @@ const MARK: usize = 2;
 const AGE: usize = 4;
 const READABLE_NAME: usize = 10;
 const WITH_BARS: usize = 64;
+const SMALLEST_MAIN: u16 = 40;
+const SIDEBAR_STEP: usize = 2;
 
 /// Draws a frame, and says whether the window is large enough for it.
 ///
@@ -89,14 +92,19 @@ pub fn draw(frame: &mut Frame, app: &App, now: SystemTime) -> bool {
         Constraint::Length(footer_height),
     ])
     .areas(area);
+    let lines = app.sidebar.lines();
+    let wanted = wanted_width(&lines);
+    let smallest = area.width / 4 - 1;
+    let largest = (area.width / 2).min(area.width - 1 - SMALLEST_MAIN);
+    let sidebar_width = u16::try_from(wanted).unwrap_or(u16::MAX);
     let [sidebar, line, main] = Layout::horizontal([
-        Constraint::Length(area.width / 4 - 1),
+        Constraint::Length(sidebar_width.clamp(smallest, largest)),
         Constraint::Length(1),
         Constraint::Fill(1),
     ])
     .areas(panes);
 
-    draw_sidebar(buffer, sidebar, app, now);
+    draw_sidebar(buffer, sidebar, app, &lines, wanted, now);
     for y in line.rows() {
         buffer.set_span(y.x, y.y, &"│".dim(), 1);
     }
@@ -180,8 +188,31 @@ fn key_lines(keys: &[Hint], width: u16, works: impl Fn(&[Key]) -> bool) -> Vec<L
     lines
 }
 
-fn draw_sidebar(buffer: &mut Buffer, area: Rect, app: &App, now: SystemTime) {
-    let lines = app.sidebar.lines();
+fn sidebar_name(line: &sidebar::Line) -> String {
+    shown_name(line.path.file_name().unwrap_or(line.path.as_os_str()))
+}
+
+fn wanted_width(lines: &[sidebar::Line]) -> usize {
+    lines.iter().fold(0, |widest, line| {
+        let indent = line.depth.saturating_sub(1) * SIDEBAR_STEP;
+        let around_name = 1 + indent + 1 + VALUE + MARK + AGE;
+        let name = line.path.file_name().unwrap_or(line.path.as_os_str());
+        let columns_at_most = name.len();
+        if around_name + columns_at_most <= widest {
+            return widest;
+        }
+        widest.max(around_name + sidebar_name(line).width())
+    })
+}
+
+fn draw_sidebar(
+    buffer: &mut Buffer,
+    area: Rect,
+    app: &App,
+    lines: &[sidebar::Line],
+    wanted: usize,
+    now: SystemTime,
+) {
     let cursor = lines
         .iter()
         .position(|line| line.path == app.sidebar.cursor);
@@ -190,10 +221,14 @@ fn draw_sidebar(buffer: &mut Buffer, area: Rect, app: &App, now: SystemTime) {
     let has_keys = !app.selected.as_ref().is_some_and(|s| s.has_keys);
     let width = usize::from(area.width);
 
-    let step = if width < 24 { 1 } else { 2 };
+    let step = if width < 24 { 1 } else { SIDEBAR_STEP };
     let indent = |depth: usize| depth.saturating_sub(1) * step;
     let deepest = width - 1 - READABLE_NAME;
-    let hidden_indent = indent(lines[cursor].depth).saturating_sub((width / 3).min(deepest - step));
+    let hidden_indent = if wanted <= width {
+        0
+    } else {
+        indent(lines[cursor].depth).saturating_sub((width / 3).min(deepest - step))
+    };
 
     let visible = scrolled(lines.len(), cursor, area.height);
     for ((index, line), row) in lines.iter().enumerate().skip(visible).zip(area.rows()) {
@@ -206,7 +241,7 @@ fn draw_sidebar(buffer: &mut Buffer, area: Rect, app: &App, now: SystemTime) {
             (false, true) => "•",
             (false, false) => " ",
         };
-        let name = shown_name(line.path.file_name().unwrap_or(line.path.as_os_str()));
+        let name = sidebar_name(line);
         let measuring = app.measuring().filter(|d| d.path == line.path);
         let label = match (measuring, app.memory.get(&line.path), line.kind) {
             (Some(directory), _, _) => label(directory.total, now),

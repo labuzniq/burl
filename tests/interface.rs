@@ -1041,6 +1041,49 @@ fn every_row_of_a_deep_sidebar_shows_a_readable_name() {
     }
 }
 
+fn sidebar_width(burl: &Burl, width: u16) -> usize {
+    let screen = lines(&burl.buffer(width, 30));
+    screen[0].split('│').next().unwrap().chars().count()
+}
+
+#[test]
+fn the_sidebar_grows_with_its_longest_name_and_shrinks_again() {
+    let name = "a directory with a long name 2026";
+    let mut burl = Burl::new();
+    assert_eq!(sidebar_width(&burl, 120), 29);
+    burl.press(Key::Down);
+    burl.press(Key::Right);
+    burl.listed("/Library", &["b", name]);
+    assert!(sidebar_width(&burl, 120) > 29);
+
+    burl.press(Key::Down);
+    burl.press(SPACE);
+    let grown = sidebar_width(&burl, 120);
+    for total in [Measure::Counting(size(GB)), Measure::Final(size(999 * GB))] {
+        burl.report(progress(&[], total));
+        let row = &lines(&burl.buffer(120, 30))[3];
+        let row = row.split('│').next().unwrap();
+        assert!(row.contains(name) && row.contains(" GB"), "{row}");
+        assert_eq!(sidebar_width(&burl, 120), grown);
+    }
+
+    burl.press(Key::Left);
+    assert_eq!(sidebar_width(&burl, 120), 29);
+}
+
+#[test]
+fn the_sidebar_leaves_room_for_the_main_window() {
+    let mut burl = Burl::new();
+    burl.press(Key::Down);
+    burl.press(Key::Right);
+    burl.listed("/Library", &[&"夏".repeat(80)]);
+    for (width, sidebar) in [(60, 19), (80, 39), (120, 60), (200, 100)] {
+        let screen = lines(&burl.buffer(width, 30));
+        let main = screen[0].split('│').nth(1).unwrap().chars().count();
+        assert_eq!(usize::from(width) - 1 - main, sidebar, "{width}");
+    }
+}
+
 #[test]
 fn long_names_are_shortened_in_the_middle() {
     let name = format!("begin {} end.mov", "夏".repeat(80));
