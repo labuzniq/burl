@@ -42,7 +42,8 @@ The footer lists only the keys that work at that moment.
 
 ## Sidebar
 
-- It takes 25 percent of the width.
+- It takes at least 25 percent of the width, and grows to fit the longest name that is open in it, with its size.
+- It stops at half of the width, and always leaves 40 columns for the main window. A name that is still too long is shortened.
 - It lists directories by name, hidden ones too, and never re-sorts while the cursor is in it.
 - Going into a directory shows its directories below it. Going out hides them.
 - A directory with a remembered size shows the size.
