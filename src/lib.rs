@@ -1,3 +1,4 @@
+pub mod access;
 mod disk;
 pub mod listing;
 pub mod memory;
