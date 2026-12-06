@@ -1,5 +1,7 @@
 use std::{
-    io, iter, panic,
+    io, iter,
+    mem::ManuallyDrop,
+    panic,
     path::PathBuf,
     process,
     sync::mpsc::{self, Receiver, Sender},
@@ -31,13 +33,15 @@ pub fn run() -> io::Result<()> {
     end_on_any_panic();
     let (sender, inputs) = mpsc::channel();
     send_signals(sender.clone())?;
-    let terminal = ratatui::try_init()?;
+    // Terminal prints an error when it is dropped, and printing panics when the window is gone.
+    let mut terminal = ManuallyDrop::new(ratatui::try_init()?);
     thread::spawn({
         let sender = sender.clone();
         move || send_keys(&sender)
     });
-    let result = run_app(terminal, sender, &inputs);
-    ratatui::restore();
+    let result = run_app(&mut terminal, sender, &inputs);
+    let _ = terminal.show_cursor();
+    let _ = ratatui::try_restore();
     result
 }
 
@@ -94,7 +98,7 @@ fn key(event: KeyEvent) -> Option<Key> {
 }
 
 fn run_app(
-    mut terminal: DefaultTerminal,
+    terminal: &mut DefaultTerminal,
     sender: Sender<Input>,
     inputs: &Receiver<Input>,
 ) -> io::Result<()> {
@@ -109,6 +113,25 @@ fn run_app(
     for effect in effects {
         hands.perform(effect, &app);
     }
+    let ended = interact(terminal, inputs, &mut app, &mut hands);
+    if ended.is_err() {
+        for effect in app.handle(Input::Key(Key::Interrupt), SystemTime::now()) {
+            hands.perform(effect, &app);
+        }
+    }
+    match ended {
+        // This is how macOS answers when the window of the terminal was closed.
+        Err(error) if error.raw_os_error() == Some(libc::EIO) => Ok(()),
+        ended => ended,
+    }
+}
+
+fn interact(
+    terminal: &mut DefaultTerminal,
+    inputs: &Receiver<Input>,
+    app: &mut App,
+    hands: &mut Hands,
+) -> io::Result<()> {
     let mut waiting_to_draw = true;
     let mut drawn = Instant::now();
     loop {
@@ -124,12 +147,12 @@ fn run_app(
                 if effect == Effect::Quit {
                     return Ok(());
                 }
-                hands.perform(effect, &app);
+                hands.perform(effect, app);
             }
         }
         waiting_to_draw = !pressed && drawn.elapsed() < FRAME;
         if !waiting_to_draw {
-            terminal.draw(|frame| view::draw(frame, &app, SystemTime::now()))?;
+            terminal.draw(|frame| view::draw(frame, app, SystemTime::now()))?;
             drawn = Instant::now();
         }
     }

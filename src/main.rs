@@ -1,4 +1,8 @@
-use std::{env, process::ExitCode};
+use std::{
+    env,
+    io::{self, Write},
+    process::ExitCode,
+};
 
 use burl::{access, runtime};
 
@@ -9,7 +13,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if let Err(error) = runtime::run() {
-        eprintln!("burl cannot use this terminal: {error}");
+        let _ = writeln!(io::stderr(), "burl cannot use this terminal: {error}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
