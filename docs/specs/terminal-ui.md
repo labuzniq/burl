@@ -103,14 +103,18 @@ If nothing brings it back, the note says so.
 
 ## Trash and erase
 
-- Both act on the one entry under the main window's cursor. In the sidebar they act on the directory under the cursor.
-- Both questions show the full path and the size, with its marks.
-- `t` goes ahead only on `y`. `e` goes ahead only when the typed name is the entry's name. Esc stops either one.
-- Both refuse `/`, a mount point, a directory that holds a mount point, and a second way to the same directory.
+- Both act on the one entry under the main window's cursor, also in the biggest-files view. In the sidebar they act on the directory under the cursor.
+- Both questions show the full path, on as many lines as it needs, and the size, with its marks.
+- `t` goes ahead only on `y`. `e` goes ahead only on Enter after the person typed the entry's name. Esc stops either one.
+- A name is shown in a form that can be typed: a character that cannot be seen is `?`, and every kind of space is a plain one.
+- While a question is open, every key belongs to it. Only Ctrl-C still quits.
+- Both refuse `/`, a mount point, a directory that holds a mount point, and a second way to the same directory. A refusal that needs no look at the disk comes without a question.
 - Both stop if the entry on the disk is no longer the one that the question showed.
-- Both run away from the key loop, always with the person's own rights.
-- Afterwards the entry is gone from both panes, `burl` forgets the sizes of the directories above it, and the selected directory is measured again.
-- A failure says what failed. A partly erased directory is measured again.
+- Both run away from the key loop, always with the person's own rights. Only one runs at a time, and the entry says that it is being moved or erased.
+- Quitting stops an erase part way. `burl` says so while the erase runs.
+- Afterwards the entry is gone from both panes, `burl` forgets the sizes of the directories above it, and the selected directory is measured again. If the selected directory went with the entry, the directory that held the entry is selected.
+- A failure says what failed, until the next key. A partly erased directory stays in both panes without its old size, and is measured again.
+- `burl` does not erase a directory whose content is only in iCloud, because that would download it first.
 
 ## Administrator rights
 

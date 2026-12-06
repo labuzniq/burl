@@ -22,7 +22,7 @@ use crate::{
     app::{App, Effect, Input, Key},
     listing,
     memory::Memory,
-    view,
+    remove, view,
     walk::Walk,
 };
 
@@ -93,6 +93,9 @@ fn key(event: KeyEvent) -> Option<Key> {
         KeyCode::Left => Some(Key::Left),
         KeyCode::Right => Some(Key::Right),
         KeyCode::Tab => Some(Key::Tab),
+        KeyCode::Enter => Some(Key::Enter),
+        KeyCode::Esc => Some(Key::Escape),
+        KeyCode::Backspace => Some(Key::Backspace),
         _ => None,
     }
 }
@@ -179,6 +182,11 @@ impl Hands {
                 thread::spawn(move || {
                     let listed = listing::directories(&path);
                     let _ = sender.send(Input::Directories(path, listed));
+                });
+            }
+            Effect::Remove(how, entry) => {
+                thread::spawn(move || {
+                    let _ = sender.send(Input::Removed(remove::remove(how, &entry)));
                 });
             }
             Effect::SaveMemory => {

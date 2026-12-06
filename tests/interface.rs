@@ -7,7 +7,8 @@ use std::{
 use burl::{
     app::{App, Effect, Input, Key, WalkId},
     memory::Memory,
-    model::{BigFile, Entry, FileId, Kind, Measure, Remembered, Report, RowId, Size},
+    model::{BigFile, Entry, FileId, Kind, Located, Measure, Remembered, Report, RowId, Size},
+    remove::{Cause, Failure, How, Refusal, Stopped},
     view,
 };
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Modifier};
@@ -85,6 +86,27 @@ impl Burl {
         self.handle(Input::Directories(path.into(), Ok(entries)))
     }
 
+    fn type_name(&mut self, name: &str) {
+        for char in name.chars() {
+            assert_eq!(self.press(Key::Char(char)), []);
+        }
+    }
+
+    fn erase(&mut self, name: &str) -> Vec<Effect> {
+        assert_eq!(self.press(Key::Char('e')), []);
+        self.type_name(name);
+        self.press(Key::Enter)
+    }
+
+    fn fail(&mut self, path: &str, cause: Cause, partly_gone: bool) -> Vec<Effect> {
+        let path = path.into();
+        self.handle(Input::Removed(Err(Stopped::Failed(Failure {
+            path,
+            cause,
+            partly_gone,
+        }))))
+    }
+
     fn report(&mut self, report: Report) -> Vec<Effect> {
         self.handle(Input::Walk(self.walk, report))
     }
@@ -106,7 +128,7 @@ impl Burl {
     }
 
     fn sidebar(&self) -> Vec<String> {
-        let lines = self.screen().into_iter().take(18);
+        let lines = self.screen().into_iter().take(17);
         let lines = lines.map(|line| line.split('│').next().unwrap().trim_end().to_owned());
         lines.filter(|line| !line.is_empty()).collect()
     }
@@ -121,7 +143,7 @@ impl Burl {
     }
 
     fn main(&self) -> Vec<String> {
-        let lines = self.screen().into_iter().take(18);
+        let lines = self.screen().into_iter().take(17);
         let lines = lines.map(|line| line.split('│').nth(1).unwrap().trim_end().to_owned());
         lines.collect()
     }
@@ -150,7 +172,8 @@ impl Burl {
     }
 
     fn footer(&self) -> String {
-        self.screen()[19].trim().to_owned()
+        let keys = self.screen().split_off(18).join(" ");
+        keys.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     fn has(&self, text: &str) -> bool {
@@ -189,13 +212,20 @@ fn list(path: &str) -> Effect {
 }
 
 fn entry(name: &str, kind: Kind) -> Entry {
-    let id = FileId {
-        volume: 1,
-        inode: 1,
-        created: 1,
-    };
+    let id = id(name);
     let name = name.into();
     Entry { name, id, kind }
+}
+
+fn id(name: &str) -> FileId {
+    let inode = name
+        .bytes()
+        .fold(7, |id, byte| id * 31 % 99_991 + u64::from(byte));
+    FileId {
+        volume: 1,
+        inode,
+        created: 1,
+    }
 }
 
 fn size(bytes: u64) -> Size {
@@ -235,7 +265,7 @@ fn progress(rows: &[(u32, Measure)], total: Measure) -> Report {
 fn biggest(files: &[(&str, u64)], total: Measure) -> Report {
     let file = |(path, bytes): &(&str, u64)| BigFile {
         path: path.into(),
-        id: entry("", Kind::File).id,
+        id: id(path),
         bytes: *bytes,
     };
     Report::Progress {
@@ -264,7 +294,7 @@ fn it_starts_on_the_root_with_nothing_selected() {
     let burl = Burl::new();
     assert_eq!(burl.sidebar(), ["›/", " Library", " Users", " opt"]);
     assert!(burl.has("Press Space to show what is in a directory."));
-    assert_eq!(burl.footer(), "↑↓ move  space measure  → go in  q quit");
+    assert_eq!(burl.footer(), "↑↓ move space measure → go in q quit");
 }
 
 #[test]
@@ -509,7 +539,7 @@ fn space_and_right_do_nothing_on_a_file() {
     assert_eq!(burl.press(Key::Right), []);
     assert_eq!(
         burl.footer(),
-        "← go out  tab other pane  b biggest files  q quit"
+        "← go out tab other pane b biggest files t trash e erase q quit"
     );
 }
 
@@ -1027,4 +1057,441 @@ fn a_file_with_the_name_of_a_well_known_folder_has_no_note() {
     burl.report(biggest(&[("/Users/ann/node_modules", 5)], counting(5)));
     burl.press(Key::Char('b'));
     assert!(!burl.has("Packages"));
+}
+
+fn remove(how: How, path: &str, kind: Kind) -> Effect {
+    let path = Path::new(path);
+    let name = path.file_name().unwrap().to_str().unwrap();
+    Effect::Remove(how, entry(name, kind).inside(path.parent().unwrap()))
+}
+
+#[test]
+fn t_asks_once_and_only_y_moves_the_entry_to_the_trash() {
+    let mut burl = Burl::in_main("/Users/ann", vec![dir("code"), dir("films")]);
+    burl.report(progress(&[(1, counting(12_300_000_000))], counting(GB)));
+    assert_eq!(burl.press(Key::Char('t')), []);
+    assert!(burl.has("Move this to the Trash?"));
+    assert!(burl.has(" /Users/ann/films "));
+    assert!(burl.has("Size: 12.3 GB…"));
+    assert!(burl.footer().ends_with("y move to the Trash esc keep it"));
+
+    for key in [
+        Key::Char('q'),
+        Key::Char('Y'),
+        Key::Char('t'),
+        Key::Char('e'),
+        Key::Char('b'),
+        SPACE,
+        Key::Enter,
+        Key::Tab,
+        Key::Backspace,
+        Key::Up,
+        Key::Down,
+        Key::Left,
+        Key::Right,
+    ] {
+        let before = burl.screen();
+        assert_eq!(burl.press(key), [], "{key:?}");
+        assert_eq!(burl.screen(), before, "{key:?}");
+    }
+
+    let effects = burl.press(Key::Char('y'));
+    assert_eq!(effects, [remove(How::Trash, "/Users/ann/films", Kind::Dir)]);
+    assert!(!burl.has("Move this"));
+    assert_eq!(burl.rows()[0], "›films/ moving…");
+    assert!(burl.has("Moving films to the Trash."));
+}
+
+#[test]
+fn escape_stops_either_question_and_nothing_is_removed() {
+    for (ask, title) in [('t', "Move this"), ('e', "Erase this")] {
+        let mut burl = Burl::in_main("/Users", vec![dir("ann")]);
+        let before = burl.screen();
+        burl.press(Key::Char(ask));
+        assert!(burl.has(title));
+        assert_eq!(burl.press(Key::Escape), []);
+        assert_eq!(burl.screen(), before);
+        assert_eq!(burl.press(Key::Char('y')), []);
+        assert_eq!(burl.press(Key::Enter), []);
+    }
+}
+
+#[test]
+fn control_c_quits_while_a_question_is_open() {
+    for ask in ['t', 'e'] {
+        let mut burl = Burl::in_main("/Users", vec![dir("ann")]);
+        burl.press(Key::Char(ask));
+        let stop = [Effect::StopWalk, Effect::SaveMemory, Effect::Quit];
+        assert_eq!(burl.press(Key::Interrupt), stop);
+    }
+}
+
+#[test]
+fn e_erases_only_when_the_typed_name_is_the_name_of_the_entry() {
+    let mut burl = Burl::in_main("/Users/ann", vec![dir("quite big")]);
+    burl.report(progress(&[(0, done(GB))], done(GB)));
+    burl.press(Key::Char('e'));
+    assert!(burl.has("Erase this for good?"));
+    assert!(burl.has("Type quite big, then press Enter."));
+    assert_eq!(burl.press(Key::Enter), []);
+    burl.type_name("quite bug");
+    assert!(burl.has("> quite bug "));
+    assert!(!burl.footer().contains("enter"));
+    for key in [Key::Enter, Key::Tab, Key::Up, Key::Left, Key::Right] {
+        assert_eq!(burl.press(key), []);
+    }
+    assert!(burl.has("> quite bug "));
+
+    for _ in 0..2 {
+        burl.press(Key::Backspace);
+    }
+    burl.type_name("ig");
+    assert!(burl.footer().contains("enter erase for good esc keep it"));
+    let effects = burl.press(Key::Enter);
+    let erase = remove(How::Erase, "/Users/ann/quite big", Kind::Dir);
+    assert_eq!(effects, [erase]);
+    assert_eq!(burl.rows(), ["›quite big/ erasing…"]);
+    assert!(burl.has("Erasing quite big. If you quit, it stops part way."));
+}
+
+#[test]
+fn backspace_takes_a_whole_letter_and_stops_at_the_start() {
+    let mut burl = Burl::in_main("/Users", vec![dir("ann")]);
+    burl.press(Key::Char('e'));
+    burl.type_name("xr\u{30c}");
+    burl.press(Key::Backspace);
+    assert!(burl.has("> x "));
+    burl.press(Key::Backspace);
+    assert_eq!(burl.press(Key::Backspace), []);
+    burl.type_name("ann");
+    let effects = burl.press(Key::Enter);
+    assert_eq!(effects, [remove(How::Erase, "/Users/ann", Kind::Dir)]);
+}
+
+#[test]
+fn composed_letters_erase_a_decomposed_name_and_the_other_way_round() {
+    let composed = "P\u{159}\u{ed}loha";
+    let decomposed = "Pr\u{30c}i\u{301}loha";
+    for (name, typed) in [(composed, decomposed), (decomposed, composed)] {
+        let mut burl = Burl::in_main("/Users", vec![file(name, 5)]);
+        let path = format!("/Users/{name}");
+        assert_eq!(burl.erase(typed), [remove(How::Erase, &path, Kind::File)]);
+    }
+}
+
+#[test]
+fn what_is_on_the_screen_can_be_typed() {
+    let mut burl = Burl::in_main("/Users", vec![file("Icon\r", 5)]);
+    burl.press(Key::Char('e'));
+    assert!(burl.has("Type Icon?, then press Enter."));
+    burl.type_name("Icon?");
+    assert_eq!(burl.press(Key::Enter).len(), 1);
+}
+
+#[test]
+fn the_whole_path_is_readable_in_a_small_window() {
+    let name = "f".repeat(120) + " end.mov";
+    let middle = "夏".repeat(60);
+    let path = format!("/Users/{middle}/{name}");
+    let mut burl = Burl::in_main("/Users", vec![dir("ann")]);
+    burl.report(biggest(&[(&path, GB)], counting(GB)));
+    burl.press(Key::Char('b'));
+    for ask in ['t', 'e'] {
+        burl.press(Key::Char(ask));
+        let screen = lines(&burl.buffer(60, 15));
+        let first = screen.iter().position(|line| line.starts_with(" /Users/"));
+        let last = screen
+            .iter()
+            .position(|line| line.starts_with(" Size: 1.0 GB"));
+        let shown = screen[first.unwrap()..last.unwrap()].iter();
+        let shown: String = shown.map(|line| line[1..].trim_end()).collect();
+        assert_eq!(shown.replace(' ', ""), path.replace(' ', ""));
+        assert!(screen[14].contains("esc keep it"));
+        burl.press(Key::Escape);
+    }
+}
+
+#[test]
+fn a_path_that_no_window_can_hold_is_marked_as_shortened() {
+    let path = format!("/Users/{}/end", "d".repeat(1000));
+    let mut burl = Burl::in_main("/Users", vec![dir("ann")]);
+    burl.report(biggest(&[(&path, GB)], counting(GB)));
+    burl.press(Key::Char('b'));
+    burl.press(Key::Char('e'));
+    let screen = lines(&burl.buffer(60, 15)).join("");
+    for text in ["Erase this", "/Users/d", "…", "d/end", "Size", "> ", "esc"] {
+        assert!(screen.contains(text), "{text}: {screen}");
+    }
+}
+
+#[test]
+fn the_size_in_the_question_grows_with_the_walk_and_keeps_its_marks() {
+    let memory = remember(&[("/Library", 6 * GB, 3 * DAY)]);
+    let mut burl = Burl::with_memory(memory);
+    burl.press(Key::Down);
+    burl.press(Key::Char('t'));
+    assert!(burl.has("Size: 6.0 GB  3d"));
+    burl.wait(150);
+    burl.report(Report::Listed(vec![dir("Fonts")]));
+    let size = Size {
+        bytes: 7 * GB,
+        unread_dirs: 1,
+    };
+    burl.report(progress(&[], Measure::Final(size)));
+    assert!(burl.has("Size: 7.0 GB+"));
+
+    burl.press(Key::Escape);
+    burl.press(Key::Down);
+    burl.press(Key::Char('t'));
+    burl.wait(150);
+    burl.report(Report::Listed(vec![dir("ann")]));
+    burl.report(progress(&[], counting(GB)));
+    assert!(burl.has("Size: 1.0 GB…"));
+}
+
+#[test]
+fn the_biggest_files_can_be_removed() {
+    let files = [("/Users/ann/a.mov", 3 * GB), ("/Users/ann/b.mov", GB)];
+    let mut burl = Burl::in_main("/Users", vec![dir("ann"), dir("ben")]);
+    burl.report(progress(
+        &[(0, done(4 * GB)), (1, done(GB))],
+        counting(5 * GB),
+    ));
+    burl.report(biggest(&files, done(5 * GB)));
+    burl.press(Key::Char('b'));
+    burl.press(Key::Down);
+    burl.press(Key::Char('t'));
+    assert!(burl.has(" /Users/ann/b.mov "));
+    assert!(burl.has("Size: 1.0 GB"));
+    let entry = Located {
+        path: "/Users/ann/b.mov".into(),
+        id: id("/Users/ann/b.mov"),
+        kind: Kind::File,
+    };
+    let effects = burl.press(Key::Char('y'));
+    assert_eq!(effects, [Effect::Remove(How::Trash, entry)]);
+    assert_eq!(burl.rows(), ["ann/a.mov 3.0 GB", "›ann/b.mov moving…"]);
+
+    let effects = burl.handle(Input::Removed(Ok(())));
+    assert_eq!(effects, [burl.start_of("/Users")]);
+    assert_eq!(burl.rows(), ["›ann/a.mov 3.0 GB"]);
+    burl.press(Key::Char('b'));
+    assert_eq!(burl.rows(), ["›ben/ 1.0 GB", "ann/ …"]);
+    assert!(!burl.main()[0].contains("5.0 GB"));
+}
+
+#[test]
+fn the_sidebar_directory_is_removed_with_the_id_that_was_listed() {
+    let mut burl = Burl::new();
+    burl.press(Key::Down);
+    burl.press(Key::Down);
+    let effects = burl.erase("Users");
+    assert_eq!(effects, [remove(How::Erase, "/Users", Kind::Dir)]);
+    assert!(burl.sidebar()[2].ends_with("erasing…"));
+    let effects = burl.handle(Input::Removed(Ok(())));
+    assert_eq!(effects, []);
+    assert_eq!(burl.sidebar(), [" /", " Library", "›opt"]);
+    let effects = burl.wait(150);
+    assert_eq!(effects, [burl.start_of("/opt")]);
+}
+
+#[test]
+fn what_can_never_be_removed_is_refused_without_a_question() {
+    for key in [Key::Char('t'), Key::Char('e')] {
+        let mut burl = Burl::new();
+        assert_eq!(burl.press(key), []);
+        assert!(burl.has("burl does not remove /: this is the root of the disk"));
+        assert!(!burl.footer().contains("erase"));
+        burl.press(Key::Down);
+        assert!(!burl.has("does not remove"));
+        assert!(burl.footer().contains("t trash e erase"));
+
+        let stick = (entry("stick", Kind::OtherDisk), None);
+        let twin = (entry("twin", Kind::SameAs("/opt".into())), None);
+        let mut burl = Burl::in_main("/Users", vec![stick, twin]);
+        assert_eq!(burl.press(key), []);
+        assert!(burl.has("burl does not remove /Users/stick: this is another disk"));
+        burl.press(Key::Down);
+        assert_eq!(burl.press(key), []);
+        assert!(burl.has("burl does not remove /Users/twin: this is a second way to /opt"));
+    }
+}
+
+#[test]
+fn a_refusal_after_the_question_changes_nothing() {
+    let mut burl = Burl::in_main("/Users", vec![dir("ann")]);
+    burl.report(progress(&[(0, done(GB))], done(GB)));
+    burl.erase("ann");
+    let refusal = Refusal::HoldsMountPoint("/Users/ann/disk".into());
+    let effects = burl.handle(Input::Removed(Err(Stopped::Refused(refusal))));
+    assert_eq!(effects, []);
+    assert_eq!(burl.rows(), ["›ann/ 1.0 GB"]);
+    assert!(burl.has("burl does not remove /Users/ann: a volume is mounted inside it"));
+}
+
+#[test]
+fn a_replaced_entry_stays_and_the_line_says_why_until_the_next_key() {
+    let mut burl = Burl::in_main("/Users", vec![dir("ann"), dir("ben")]);
+    burl.erase("ann");
+    assert_eq!(burl.fail("/Users/ann", Cause::Replaced, false), []);
+    let why = "burl cannot remove /Users/ann: something else is now at this path";
+    assert!(burl.has(why));
+    burl.report(progress(&[(0, done(GB))], done(GB)));
+    burl.wait(60_000);
+    assert!(burl.has(why));
+    assert_eq!(burl.rows()[0], "›ann/ 1.0 GB");
+    burl.press(Key::Down);
+    assert!(!burl.has("cannot remove"));
+}
+
+#[test]
+fn a_partly_erased_directory_stays_without_its_old_size_and_is_measured_again() {
+    let mut burl = Burl::in_main("/Users", vec![dir("ann"), dir("ben")]);
+    let files = [("/Users/ann/a", 2 * GB), ("/Users/ben/b", GB)];
+    burl.report(progress(
+        &[(0, done(2 * GB)), (1, done(GB))],
+        counting(3 * GB),
+    ));
+    burl.report(biggest(&files, done(3 * GB)));
+    burl.erase("ann");
+    let denied = || Cause::Io(io::ErrorKind::PermissionDenied.into());
+    let effects = burl.fail("/Users/ann/locked/x", denied(), true);
+    assert_eq!(effects, [burl.start_of("/Users")]);
+    assert!(burl.has("burl cannot remove /Users/ann/locked/x: permission denied"));
+    assert!(burl.has("part of the directory is already gone"));
+    assert_eq!(burl.rows(), ["›ben/ 1.0 GB", "ann/ …"]);
+    burl.report(Report::Listed(vec![dir("ann"), dir("ben")]));
+    assert_eq!(burl.rows(), ["›ben/ 1.0 GB", "ann/ …"]);
+    assert!(burl.tree().contains(&"›Users".to_owned()));
+
+    let mut burl = Burl::selected("/Users/ann", vec![dir("code")]);
+    burl.press(Key::Left);
+    burl.erase("Users");
+    let effects = burl.fail("/Users/ben", denied(), true);
+    assert_eq!(effects, [Effect::StopWalk, burl.start_of("/Users")]);
+    assert!(burl.main()[0].starts_with(" /Users "));
+}
+
+#[test]
+fn a_removed_entry_is_gone_from_both_panes_and_a_walk_does_not_bring_it_back() {
+    let memory = [
+        ("/", 90 * GB, DAY),
+        ("/Users", 60 * GB, DAY),
+        ("/Users/ann", 50 * GB, DAY),
+        ("/Users/ann/code", 40 * GB, DAY),
+    ];
+    let mut burl = Burl::with_memory(remember(&memory));
+    burl.press(Key::Down);
+    burl.press(Key::Down);
+    burl.press(SPACE);
+    burl.press(Key::Right);
+    burl.listed("/Users", &["ann", "ben"]);
+    burl.press(Key::Tab);
+    burl.report(Report::Listed(vec![dir("ann"), dir("ben"), file("c", 5)]));
+    let old_walk = burl.walk;
+    burl.press(Key::Char('t'));
+    burl.press(Key::Char('y'));
+    burl.handle(Input::Walk(
+        old_walk,
+        Report::Progress {
+            rows: vec![(RowId(1), done(GB))],
+            total: counting(GB),
+            biggest: None,
+            finished_below: vec![("/Users/ann/code".into(), size(41 * GB))],
+            other_disks: vec![],
+        },
+    ));
+
+    let effects = burl.handle(Input::Removed(Ok(())));
+    assert_eq!(effects, [Effect::StopWalk, burl.start_of("/Users")]);
+    assert_ne!(burl.walk, old_walk);
+    assert_eq!(burl.rows(), ["›ben/ 1.0 GB", "c 5 B"]);
+    assert_eq!(burl.tree(), [" /", " Library", "•Users", "›  ben", " opt"]);
+    for size in ["90.0 GB", "60.0 GB", "50.0 GB", "41.0 GB"] {
+        assert!(!burl.has(size), "{size}");
+    }
+
+    let rows = [(0, done(50 * GB)), (1, done(GB))];
+    burl.handle(Input::Walk(old_walk, progress(&rows, done(51 * GB))));
+    burl.handle(Input::Walk(old_walk, Report::Listed(vec![dir("ann")])));
+    assert_eq!(burl.rows(), ["›ben/ 1.0 GB", "c 5 B"]);
+    assert!(!burl.has("51.0 GB"));
+}
+
+#[test]
+fn a_listing_from_before_the_removal_does_not_bring_the_entry_back() {
+    let mut burl = Burl::in_main("/Users", vec![dir("ann"), dir("ben")]);
+    assert_eq!(burl.press(Key::Right)[0], list("/Users"));
+    burl.press(Key::Left);
+    burl.report(Report::Listed(vec![dir("ann"), dir("ben")]));
+    burl.press(Key::Tab);
+    assert_eq!(burl.press(Key::Right), [list("/Users")]);
+    burl.press(Key::Tab);
+    burl.erase("ann");
+    let effects = burl.handle(Input::Removed(Ok(())));
+    let again = burl.start_of("/Users");
+    assert_eq!(effects, [Effect::StopWalk, list("/Users"), again]);
+    burl.listed("/Users", &["ann", "ben"]);
+    burl.listed("/Users", &["ben"]);
+    assert!(!burl.has("ann"));
+}
+
+#[test]
+fn the_nearest_directory_that_still_exists_is_selected() {
+    for (up, gone, rest, cursor) in [(0, "ann", "/Users", "Users"), (1, "Users", "/", "/")] {
+        let mut burl = Burl::selected("/Users/ann", vec![dir("code")]);
+        for _ in 0..up {
+            burl.press(Key::Left);
+        }
+        let effects = burl.erase(gone);
+        assert_eq!(effects.len(), 1);
+        let effects = burl.handle(Input::Removed(Ok(())));
+        assert_eq!(effects, [Effect::StopWalk, burl.start_of(rest)]);
+        assert!(burl.main()[0].starts_with(&format!(" {rest} ")));
+        assert_eq!(burl.sidebar_cursor(), cursor);
+        assert!(!burl.tree().iter().any(|line| line.ends_with(gone)));
+    }
+}
+
+#[test]
+fn another_directory_that_goes_leaves_the_selected_one_selected() {
+    let mut burl = Burl::selected("/Library", vec![dir("Fonts")]);
+    burl.report(progress(&[(0, done(GB))], done(GB)));
+    burl.press(Key::Down);
+    burl.erase("Users");
+    let effects = burl.handle(Input::Removed(Ok(())));
+    assert_eq!(effects, [burl.start_of("/Library")]);
+    assert_eq!(burl.tree(), [" /", "•Library", "›opt"]);
+    assert_eq!(burl.rows(), ["›Fonts/ 1.0 GB"]);
+    burl.report(Report::Listed(vec![dir("Fonts")]));
+    let effects = burl.report(progress(&[(0, done(GB))], done(GB)));
+    assert_eq!(effects, [Effect::SaveMemory]);
+    let effects = burl.wait(150);
+    assert_eq!(effects, [burl.start_of("/opt")]);
+}
+
+#[test]
+fn the_interface_stays_usable_during_a_removal_and_there_is_only_one() {
+    let mut burl = Burl::in_main("/Users", vec![dir("ann"), dir("ben")]);
+    burl.erase("ann");
+    burl.press(Key::Down);
+    assert_eq!(burl.main_cursor(), "ben/");
+    for key in [Key::Char('t'), Key::Char('e')] {
+        assert_eq!(burl.press(key), []);
+        assert!(burl.has("Erasing ann."));
+    }
+    assert!(!burl.footer().contains("trash"));
+    burl.handle(Input::Removed(Ok(())));
+    assert_eq!(burl.rows(), ["›ben/ …"]);
+    assert!(burl.footer().contains("t trash e erase"));
+}
+
+#[test]
+fn quitting_during_a_removal_does_not_remember_the_old_sizes() {
+    let mut burl = Burl::in_main("/Users", vec![dir("ann"), dir("ben")]);
+    burl.report(progress(&[(0, done(2 * GB)), (1, done(GB))], done(3 * GB)));
+    burl.erase("ann");
+    let effects = burl.press(Key::Char('q'));
+    assert_eq!(effects, [Effect::SaveMemory, Effect::Quit]);
+    assert!(burl.sidebar()[2].ends_with("Users"));
 }

@@ -5,11 +5,14 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::{
     directory::{BigRow, Directory, Rows, Shown},
     memory::Memory,
     model::{Entry, Kind, Located, Report},
     notes,
+    remove::{How, Refusal, Stopped, name_matches, shown_name},
     sidebar::Sidebar,
 };
 
@@ -25,6 +28,9 @@ pub enum Key {
     Left,
     Right,
     Tab,
+    Enter,
+    Escape,
+    Backspace,
     Char(char),
     Interrupt,
 }
@@ -34,15 +40,16 @@ pub enum Input {
     Key(Key),
     Walk(WalkId, Report),
     Directories(PathBuf, io::Result<Vec<Entry>>),
+    Removed(Result<(), Stopped>),
     Tick,
 }
 
-/// Work for the runtime. At most one walk exists, so `StopWalk` needs no name.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
     StartWalk(WalkId, PathBuf),
     StopWalk,
     ListDirectories(PathBuf),
+    Remove(How, Located),
     SaveMemory,
     Quit,
 }
@@ -51,9 +58,18 @@ pub struct App {
     pub(crate) memory: Memory,
     pub(crate) sidebar: Sidebar,
     pub(crate) selected: Option<Selected>,
+    pub(crate) removal: Removal,
+    pub(crate) message: Option<String>,
     home: PathBuf,
     walks: Walks,
     last_walk: WalkId,
+}
+
+pub(crate) enum Removal {
+    Idle,
+    AskingTrash(Located),
+    AskingErase { entry: Located, typed: String },
+    Running(How, Located),
 }
 
 enum Walks {
@@ -104,6 +120,12 @@ enum Action {
     CloseInSidebar(PathBuf),
     SwitchPane,
     SwitchView,
+    Ask(How, Located),
+    Refuse(PathBuf, Refusal),
+    Type(char),
+    Untype,
+    StopAsking,
+    Remove(How, Located),
     Quit,
 }
 
@@ -113,6 +135,8 @@ impl App {
             memory,
             sidebar: Sidebar::new(),
             selected: None,
+            removal: Removal::Idle,
+            message: None,
             home,
             walks: Walks::AheadResting { since: now },
             last_walk: WalkId(0),
@@ -124,6 +148,7 @@ impl App {
         let mut effects = Vec::new();
         match input {
             Input::Key(key) => {
+                self.message = None;
                 if let Some(action) = self.action(key) {
                     self.perform(action, now, &mut effects);
                 }
@@ -139,6 +164,7 @@ impl App {
                     self.sidebar_moved(now, &mut effects);
                 }
             }
+            Input::Removed(result) => self.removed(result, now, &mut effects),
             Input::Tick => {}
         }
         self.measure_ahead(now, &mut effects);
@@ -157,7 +183,8 @@ impl App {
     }
 
     pub fn works(&self, key: Key) -> bool {
-        self.action(key).is_some()
+        self.action(key)
+            .is_some_and(|action| !matches!(action, Action::Refuse(..)))
     }
 
     pub(crate) fn measuring(&self) -> Option<&Directory> {
@@ -170,6 +197,22 @@ impl App {
 
     pub(crate) fn measuring_selected(&self) -> bool {
         matches!(self.walks, Walks::SelectedRunning { .. })
+    }
+
+    pub(crate) fn shown(&self, path: &Path) -> Shown {
+        let selected = self.selected.as_ref().map(|s| &s.directory);
+        let measured = [self.measuring(), selected].into_iter().flatten();
+        let mut shown = measured.filter_map(|directory| directory.shown(path));
+        shown
+            .next()
+            .unwrap_or_else(|| Shown::remembered(&self.memory, path))
+    }
+
+    pub(crate) fn removing(&self, path: &Path) -> Option<How> {
+        match &self.removal {
+            Removal::Running(how, entry) if entry.path == path => Some(*how),
+            _ => None,
+        }
     }
 
     pub(crate) fn note(&self) -> Option<&'static str> {
@@ -188,8 +231,44 @@ impl App {
     }
 
     fn action(&self, key: Key) -> Option<Action> {
+        match (key, &self.removal) {
+            (Key::Interrupt, _) => Some(Action::Quit),
+            (_, Removal::Idle) => match key {
+                Key::Char('t') => self.ask(How::Trash),
+                Key::Char('e') => self.ask(How::Erase),
+                _ => self.pane_action(key),
+            },
+            (_, Removal::Running(..)) => self.pane_action(key),
+            (Key::Escape, _) => Some(Action::StopAsking),
+            (Key::Char('y'), Removal::AskingTrash(entry)) => {
+                Some(Action::Remove(How::Trash, entry.clone()))
+            }
+            (_, Removal::AskingTrash(_)) => None,
+            (Key::Char(char), Removal::AskingErase { .. }) => Some(Action::Type(char)),
+            (Key::Backspace, Removal::AskingErase { .. }) => Some(Action::Untype),
+            (Key::Enter, Removal::AskingErase { entry, typed }) => {
+                let matches = name_matches(typed, entry.path.file_name()?);
+                matches.then(|| Action::Remove(How::Erase, entry.clone()))
+            }
+            (_, Removal::AskingErase { .. }) => None,
+        }
+    }
+
+    fn ask(&self, how: How) -> Option<Action> {
+        let in_main = self.selected.as_ref().is_some_and(|s| s.has_keys);
+        if !in_main && self.sidebar.cursor.parent().is_none() {
+            return Some(Action::Refuse(self.sidebar.cursor.clone(), Refusal::Root));
+        }
+        let entry = self.under_cursor()?;
+        Some(match Refusal::of(&entry.kind) {
+            Ok(()) => Action::Ask(how, entry),
+            Err(refusal) => Action::Refuse(entry.path, refusal),
+        })
+    }
+
+    fn pane_action(&self, key: Key) -> Option<Action> {
         match (key, &self.selected) {
-            (Key::Char('q') | Key::Interrupt, _) => Some(Action::Quit),
+            (Key::Char('q'), _) => Some(Action::Quit),
             (Key::Tab, Some(_)) => Some(Action::SwitchPane),
             (Key::Char('b'), Some(_)) => Some(Action::SwitchView),
             (_, Some(selected)) if selected.has_keys => selected.action(key),
@@ -253,7 +332,32 @@ impl App {
                     };
                 }
             }
+            Action::Ask(How::Trash, entry) => self.removal = Removal::AskingTrash(entry),
+            Action::Ask(How::Erase, entry) => {
+                let typed = String::new();
+                self.removal = Removal::AskingErase { entry, typed };
+            }
+            Action::Refuse(path, refusal) => self.message = Some(refused(&path, &refusal)),
+            Action::Type(char) => {
+                if let Removal::AskingErase { typed, .. } = &mut self.removal {
+                    typed.push(char);
+                }
+            }
+            Action::Untype => {
+                if let Removal::AskingErase { typed, .. } = &mut self.removal {
+                    let last = typed.grapheme_indices(true).next_back();
+                    typed.truncate(last.map_or(0, |(start, _)| start));
+                }
+            }
+            Action::StopAsking => self.removal = Removal::Idle,
+            Action::Remove(how, entry) => {
+                effects.push(Effect::Remove(how, entry.clone()));
+                self.removal = Removal::Running(how, entry);
+            }
             Action::Quit => {
+                if let Removal::Running(_, entry) = &self.removal {
+                    self.memory.forget(&entry.path);
+                }
                 self.stop_walk(effects);
                 effects.extend([Effect::SaveMemory, Effect::Quit]);
             }
@@ -296,6 +400,47 @@ impl App {
         }
     }
 
+    fn removed(&mut self, result: Result<(), Stopped>, now: SystemTime, effects: &mut Vec<Effect>) {
+        let Removal::Running(_, Located { path, .. }) =
+            mem::replace(&mut self.removal, Removal::Idle)
+        else {
+            return;
+        };
+        let partly = result.is_err();
+        if let Err(stopped) = result {
+            let partly_gone = matches!(&stopped, Stopped::Failed(failure) if failure.partly_gone);
+            self.message = Some(match stopped {
+                Stopped::Refused(refusal) => refused(&path, &refusal),
+                Stopped::Failed(failure) => format!("burl {failure}"),
+            });
+            if !partly_gone {
+                return;
+            }
+        }
+        self.memory.forget(&path);
+        self.stop_walk(effects);
+        let mut nearest = path.as_path();
+        if !partly {
+            effects.extend(self.sidebar.remove(&path).map(Effect::ListDirectories));
+            nearest = path.parent().unwrap_or(nearest);
+        }
+        match &mut self.selected {
+            None => self.sidebar_moved(now, effects),
+            Some(s) if s.directory.path.starts_with(&path) && s.directory.path != nearest => {
+                self.select(nearest.to_owned(), None, now, effects);
+            }
+            Some(selected) => {
+                selected.change(|directory| directory.forget_removed(&path, partly));
+                selected.directory.since = now;
+                let directory = selected.directory.path.clone();
+                self.walks = Walks::SelectedRunning {
+                    id: self.start_walk(directory, effects),
+                    ahead_waiting_since: self.resting_since(now),
+                };
+            }
+        }
+    }
+
     fn reveal(&mut self, path: &Path, effects: &mut Vec<Effect>) {
         let lists = self.sidebar.reveal(path);
         effects.extend(lists.into_iter().map(Effect::ListDirectories));
@@ -315,8 +460,7 @@ impl App {
     }
 
     fn sidebar_moved(&mut self, now: SystemTime, effects: &mut Vec<Effect>) {
-        let selected = self.selected.as_ref().map(|s| s.directory.path.as_path());
-        let since = (selected != Some(self.sidebar.directory())).then_some(now);
+        let since = self.resting_since(now);
         if let Walks::SelectedRunning {
             ahead_waiting_since,
             ..
@@ -327,6 +471,11 @@ impl App {
             self.stop_walk(effects);
             self.walks = Walks::ahead(since);
         }
+    }
+
+    fn resting_since(&self, now: SystemTime) -> Option<SystemTime> {
+        let selected = self.selected.as_ref().map(|s| s.directory.path.as_path());
+        (selected != Some(self.sidebar.directory())).then_some(now)
     }
 
     fn measure_ahead(&mut self, now: SystemTime, effects: &mut Vec<Effect>) {
@@ -352,7 +501,7 @@ impl App {
                 },
                 Some(selected),
             ) if *current == id => {
-                if !selected.ended_by(report, &mut self.memory, now) {
+                if !selected.change(|directory| directory.ended_by(report, &mut self.memory, now)) {
                     return;
                 }
                 effects.push(Effect::SaveMemory);
@@ -457,15 +606,20 @@ impl Selected {
         }
     }
 
-    fn ended_by(&mut self, report: Report, memory: &mut Memory, now: SystemTime) -> bool {
+    fn change<T>(&mut self, change: impl FnOnce(&mut Directory) -> T) -> T {
         let (inside, biggest) = (self.inside_place(), self.biggest_place());
-        let ended = self.directory.ended_by(report, memory, now);
+        let changed = change(&mut self.directory);
         if let (Some(index), None) = (inside, self.inside_place()) {
             self.point_inside(index);
         }
         if let (Some(index), None) = (biggest, self.biggest_place()) {
             self.point_biggest(index);
         }
-        ended
+        changed
     }
+}
+
+fn refused(path: &Path, refusal: &Refusal) -> String {
+    let path = shown_name(path.as_os_str());
+    format!("burl does not remove {path}: {refusal}")
 }

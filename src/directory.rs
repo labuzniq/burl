@@ -55,6 +55,37 @@ impl Directory {
         }
     }
 
+    pub fn shown(&self, path: &Path) -> Option<Shown> {
+        if self.path == path {
+            return Some(self.total);
+        }
+        let name = path.strip_prefix(&self.path).ok()?.as_os_str();
+        let rows = self.rows.as_ref()?;
+        if let Some(place) = rows.place(name) {
+            return rows.get(place).map(|row| row.shown);
+        }
+        let mut files = self.biggest.iter();
+        files.find(|row| row.file.path == path).map(|row| row.shown)
+    }
+
+    pub fn forget_removed(&mut self, path: &Path, partly: bool) {
+        let changed = |other: &Path| other.starts_with(path) || path.starts_with(other);
+        if !changed(&self.path) {
+            return;
+        }
+        self.total = Shown::Nothing;
+        self.biggest.retain(|row| !row.file.path.starts_with(path));
+        if let Some(Rows { mut by_id, .. }) = self.rows.take() {
+            by_id.retain(|row| partly || self.path.join(&row.entry.name) != path);
+            for row in &mut by_id {
+                if changed(&self.path.join(&row.entry.name)) {
+                    row.shown = Shown::Nothing;
+                }
+            }
+            self.rows = Some(Rows::new(by_id));
+        }
+    }
+
     pub fn ended_by(&mut self, report: Report, memory: &mut Memory, now: SystemTime) -> bool {
         match report {
             Report::Listed(entries) => {

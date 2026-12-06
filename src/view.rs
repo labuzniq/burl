@@ -6,28 +6,40 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Paragraph, Widget, Wrap},
+    widgets::{Clear, Paragraph, Widget, Wrap},
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    app::{App, Key, Selected, View},
+    app::{App, Key, Removal, Selected, View},
     directory::{BigRow, Shown},
-    model::Kind,
-    remove::shown_name,
+    model::{Kind, Located},
+    remove::{How, shown_name},
 };
 
 const SMALLEST: (u16, u16) = (60, 15);
 
-const KEYS: &[(&[Key], &str, &str)] = &[
+type Hint = (&'static [Key], &'static str, &'static str);
+
+const KEYS: &[Hint] = &[
     (&[Key::Up, Key::Down], "↑↓", "move"),
     (&[Key::Char(' ')], "space", "measure"),
     (&[Key::Right], "→", "go in"),
     (&[Key::Left], "←", "go out"),
     (&[Key::Tab], "tab", "other pane"),
     (&[Key::Char('b')], "b", "biggest files"),
+    (&[Key::Char('t')], "t", "trash"),
+    (&[Key::Char('e')], "e", "erase"),
     (&[Key::Char('q')], "q", "quit"),
+];
+const TRASH_KEYS: &[Hint] = &[
+    (&[Key::Char('y')], "y", "move to the Trash"),
+    (&[Key::Escape], "esc", "keep it"),
+];
+const ERASE_KEYS: &[Hint] = &[
+    (&[Key::Enter], "enter", "erase for good"),
+    (&[Key::Escape], "esc", "keep it"),
 ];
 
 const VALUE: usize = 8;
@@ -48,8 +60,13 @@ pub fn draw(frame: &mut Frame, app: &App, now: SystemTime) {
         let text = Paragraph::new(text).wrap(Wrap { trim: true });
         return text.render(area, buffer);
     }
-    let footer_height = key_lines(area.width, |_| true).len() as u16;
-    let notice = wrap(app.note().unwrap_or_default(), area.width - 2);
+    let keys = match app.removal {
+        Removal::AskingTrash(_) => TRASH_KEYS,
+        Removal::AskingErase { .. } => ERASE_KEYS,
+        Removal::Idle | Removal::Running(..) => KEYS,
+    };
+    let footer_height = key_lines(keys, area.width, |_| true).len() as u16;
+    let notice = notice(app, area.width, area.height - footer_height, now);
     let [panes, notice_area, footer] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(notice.len() as u16),
@@ -71,16 +88,84 @@ pub fn draw(frame: &mut Frame, app: &App, now: SystemTime) {
         Some(selected) => draw_main(buffer, main, app, selected, now),
         None => message(buffer, main, "Press Space to show what is in a directory."),
     }
-    for (line, row) in notice.iter().zip(notice_area.rows()) {
-        buffer.set_stringn(row.x + 1, row.y, line, row.width.into(), Style::new());
-    }
-    let keys = key_lines(area.width, |keys| keys.iter().any(|key| app.works(*key)));
+    Clear.render(notice_area, buffer);
+    Paragraph::new(notice).render(notice_area, buffer);
+    let keys = key_lines(keys, area.width, |keys| {
+        keys.iter().any(|key| app.works(*key))
+    });
     Paragraph::new(keys).render(footer, buffer);
 }
 
-fn key_lines(width: u16, works: impl Fn(&[Key]) -> bool) -> Vec<Line<'static>> {
+fn notice(app: &App, width: u16, height: u16, now: SystemTime) -> Vec<Line<'static>> {
+    let text = match (&app.removal, &app.message) {
+        (Removal::AskingTrash(entry), _) => {
+            let title = "Move this to the Trash?";
+            return question(app, title, entry, None, (width, height), now);
+        }
+        (Removal::AskingErase { entry, typed }, _) => {
+            let title = "Erase this for good? It does not go to the Trash.";
+            return question(app, title, entry, Some(typed), (width, height), now);
+        }
+        (_, Some(message)) => message.clone(),
+        (Removal::Running(how, entry), None) => {
+            let name = shown_name(entry.path.file_name().unwrap_or_default());
+            match how {
+                How::Trash => format!("Moving {name} to the Trash."),
+                How::Erase => format!("Erasing {name}. If you quit, it stops part way."),
+            }
+        }
+        (Removal::Idle, None) => app.note().unwrap_or_default().to_owned(),
+    };
+    let lines = wrap(&text, width - 2).into_iter().take(height.into());
+    lines.map(|line| Line::from(format!(" {line}"))).collect()
+}
+
+fn question(
+    app: &App,
+    title: &'static str,
+    entry: &Located,
+    typed: Option<&String>,
+    (width, height): (u16, u16),
+    now: SystemTime,
+) -> Vec<Line<'static>> {
+    let width = usize::from(width);
+    let size = label(app.shown(&entry.path), now).compact();
+    let mut below_path = vec![Line::from(format!(" Size: {size}"))];
+    if let Some(typed) = typed {
+        let name = shown_name(entry.path.file_name().unwrap_or_default());
+        let [before, after] = [" Type ", ", then press Enter."];
+        let name = shorten(&name, width - before.width() - after.width());
+        below_path.push(Line::from(vec![before.into(), name.bold(), after.into()]));
+
+        let typed = shown_name(typed.as_ref());
+        let mut ends = typed
+            .grapheme_indices(true)
+            .map(|(start, _)| &typed[start..]);
+        let end = ends
+            .find(|end| end.width() + 4 <= width)
+            .unwrap_or_default();
+        let end = end.to_owned();
+        below_path.push(Line::from(vec![" > ".into(), end.into(), " ".reversed()]));
+    }
+
+    let mut lines = vec![
+        Line::from("─".repeat(width)).dim(),
+        Line::from(format!(" {title}")).bold(),
+    ];
+    let room = usize::from(height) - lines.len() - below_path.len();
+    let path = shown_name(entry.path.as_os_str());
+    let mut path_lines = cut(&path, width - 2);
+    if path_lines.len() > room {
+        path_lines = cut(&shorten(&path, room * (width - 3)), width - 2);
+    }
+    lines.extend(path_lines.iter().map(|line| Line::from(format!(" {line}"))));
+    lines.extend(below_path);
+    lines
+}
+
+fn key_lines(keys: &[Hint], width: u16, works: impl Fn(&[Key]) -> bool) -> Vec<Line<'static>> {
     let mut lines = vec![Line::default()];
-    for (keys, sign, does) in KEYS {
+    for (keys, sign, does) in keys {
         if !works(keys) {
             continue;
         }
@@ -130,6 +215,7 @@ fn draw_sidebar(buffer: &mut Buffer, area: Rect, app: &App, now: SystemTime) {
             (_, _, Some(kind)) => kind_label(kind).unwrap_or_default(),
             _ => Label::default(),
         };
+        let label = app.removing(&line.path).map_or(label, removing_label);
         let mut size = label.compact();
         if !size.is_empty() {
             size.push(' ');
@@ -171,6 +257,7 @@ fn draw_main(buffer: &mut Buffer, area: Rect, app: &App, selected: &Selected, no
 
     let path = shown_name(directory.path.as_os_str());
     let total = label(directory.total, now);
+    let total = app.removing(&directory.path).map_or(total, removing_label);
     let line = row_line(area.width, " ", path.bold(), None, &total);
     buffer.set_line(header.x, header.y, &line, header.width);
 
@@ -197,9 +284,9 @@ fn draw_main(buffer: &mut Buffer, area: Rect, app: &App, selected: &Selected, no
     }
     let cursor = selected.cursor().unwrap_or(0);
     let from = scrolled(selected.len(), cursor, body.height);
-    let largest = content(selected, 0, now).map_or(0, |(_, bytes, _)| bytes);
+    let largest = content(app, selected, 0, now).map_or(0, |(_, bytes, _)| bytes);
     for (index, row) in (from..).zip(body.rows()) {
-        let Some((name, bytes, label)) = content(selected, index, now) else {
+        let Some((name, bytes, label)) = content(app, selected, index, now) else {
             break;
         };
         let gutter = if index == cursor { "›" } else { " " };
@@ -212,9 +299,14 @@ fn draw_main(buffer: &mut Buffer, area: Rect, app: &App, selected: &Selected, no
     }
 }
 
-fn content(selected: &Selected, index: usize, now: SystemTime) -> Option<(String, u64, Label)> {
+fn content(
+    app: &App,
+    selected: &Selected,
+    index: usize,
+    now: SystemTime,
+) -> Option<(String, u64, Label)> {
     let directory = &selected.directory;
-    match selected.view {
+    let (path, name, bytes, label) = match selected.view {
         View::Inside => {
             let row = directory.rows.as_ref()?.get(index)?;
             let mut name = shown_name(&row.entry.name);
@@ -222,15 +314,19 @@ fn content(selected: &Selected, index: usize, now: SystemTime) -> Option<(String
                 name.push('/');
             }
             let label = kind_label(&row.entry.kind).unwrap_or_else(|| label(row.shown, now));
-            Some((name, row.shown.bytes(), label))
+            let path = directory.path.join(&row.entry.name);
+            (path, name, row.shown.bytes(), label)
         }
         View::Biggest => {
             let BigRow { file, shown } = directory.biggest.get(index)?;
             let below = file.path.strip_prefix(&directory.path);
-            let path = shown_name(below.unwrap_or(&file.path).as_os_str());
-            Some((path, file.bytes, label(*shown, now)))
+            let name = shown_name(below.unwrap_or(&file.path).as_os_str());
+            let label = label(*shown, now);
+            (file.path.clone(), name, file.bytes, label)
         }
-    }
+    };
+    let label = app.removing(&path).map_or(label, removing_label);
+    Some((name, bytes, label))
 }
 
 fn instead_of_rows(app: &App, selected: &Selected) -> Option<&'static str> {
@@ -320,6 +416,19 @@ impl Label {
         } else {
             Style::new()
         }
+    }
+}
+
+fn removing_label(how: How) -> Label {
+    let value = match how {
+        How::Trash => "moving",
+        How::Erase => "erasing",
+    };
+    Label {
+        value: value.to_owned(),
+        mark: "…",
+        dim: true,
+        ..Label::default()
     }
 }
 

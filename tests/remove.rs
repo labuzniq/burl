@@ -7,11 +7,14 @@ use std::{
         fs::{PermissionsExt, symlink},
     },
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use burl::{
-    model::{FileId, Kind},
-    remove::{Cause, Refusal, Target, erase, name_matches, shown_name, trash},
+    model::{FileId, Kind, Located},
+    remove::{
+        Cause, How, Refusal, Stopped, Target, erase, name_matches, remove, shown_name, trash,
+    },
 };
 use tempfile::TempDir;
 
@@ -30,6 +33,14 @@ fn id(path: &Path) -> FileId {
 
 fn check(path: &Path, mount_points: &[PathBuf]) -> Result<Target, Refusal> {
     Target::new(path, id(path), &Kind::Dir, mount_points)
+}
+
+fn located(path: &Path) -> Located {
+    Located {
+        path: path.to_owned(),
+        id: id(path),
+        kind: Kind::Dir,
+    }
 }
 
 fn target(path: &Path) -> Target {
@@ -353,4 +364,51 @@ fn a_directory_that_is_only_in_icloud_is_told_in_plain_words() {
     let cause = Cause::Io(Error::from_raw_os_error(libc::EDEADLK));
     let words = "its content is only in iCloud, and burl does not download it";
     assert_eq!(cause.to_string(), words);
+}
+
+#[test]
+fn an_entry_is_removed_after_a_look_at_the_disk() {
+    let (_temp, root) = temp();
+    let path = root.join("tree");
+    dir_with_file(&path);
+    let entry = located(&path);
+    let beside = dir_with_file(&root.join("beside"));
+
+    remove(How::Erase, &entry).unwrap();
+
+    assert!(!exists(&path));
+    assert!(exists(&beside));
+    let new_file = dir_with_file(&path);
+    for how in [How::Erase, How::Trash] {
+        let stopped = remove(how, &entry).unwrap_err();
+        assert!(matches!(stopped, Stopped::Failed(f) if matches!(f.cause, Cause::Replaced)));
+    }
+    assert!(exists(&new_file));
+}
+
+#[test]
+fn a_volume_that_was_mounted_after_the_question_stops_the_removal() {
+    let (_temp, root) = temp();
+    let tree = root.join("tree");
+    let file = dir_with_file(&tree);
+    let mount = tree.join("mount");
+    fs::create_dir(&mount).unwrap();
+    let entry = located(&tree);
+    let image = root.join("image.dmg");
+    let hdiutil = |words: &str, paths: &[&Path]| {
+        let mut command = Command::new("hdiutil");
+        command.args(words.split(' ')).args(paths).arg("-quiet");
+        assert!(command.status().unwrap().success());
+    };
+    hdiutil("create -size 2m -fs HFS+", &[&image]);
+    hdiutil("attach -nobrowse -mountpoint", &[&mount, &image]);
+
+    let stopped = [How::Erase, How::Trash].map(|how| remove(how, &entry));
+
+    hdiutil("detach", &[&mount]);
+    for stopped in stopped {
+        let refusal = Refusal::HoldsMountPoint(mount.clone());
+        assert!(matches!(stopped, Err(Stopped::Refused(r)) if r == refusal));
+    }
+    assert!(exists(&file));
 }

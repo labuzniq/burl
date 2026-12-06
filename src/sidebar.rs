@@ -150,6 +150,33 @@ impl Sidebar {
         lists
     }
 
+    pub fn remove(&mut self, path: &Path) -> Option<PathBuf> {
+        let (above, name) = (path.parent()?, path.file_name()?);
+        self.open.retain(|open, _| !open.starts_with(path));
+        let branch = self.open.get_mut(above);
+        let old_listing_is_on_the_way =
+            matches!(branch, Some(Branch::Entering | Branch::Revealing(_)));
+        let mut nearest = above.to_owned();
+        match branch {
+            Some(Branch::Listed(entries)) => {
+                let place = entries.iter().position(|entry| entry.name == name);
+                let place = place.unwrap_or(entries.len());
+                entries.retain(|entry| entry.name != name);
+                if let Some(entry) = entries.get(place).or(entries.last()) {
+                    nearest.push(&entry.name);
+                }
+            }
+            Some(Branch::Revealing(shown) | Branch::NoAccess(shown)) => {
+                shown.take_if(|shown| shown == name);
+            }
+            Some(Branch::Entering) | None => {}
+        }
+        if self.cursor.starts_with(path) {
+            self.cursor = nearest;
+        }
+        old_listing_is_on_the_way.then(|| above.to_owned())
+    }
+
     pub fn no_access(&mut self, path: PathBuf) {
         self.open.entry(path).or_insert(Branch::NoAccess(None));
     }

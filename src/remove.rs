@@ -16,7 +16,34 @@ use rustix::{
 };
 use unicode_normalization::UnicodeNormalization;
 
-use crate::model::{FileId, Kind};
+use crate::{
+    model::{FileId, Kind, Located},
+    volumes::mount_points,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    Trash,
+    Erase,
+}
+
+#[derive(Debug)]
+pub enum Stopped {
+    Refused(Refusal),
+    Failed(Failure),
+}
+
+/// Removes `entry` if it is still the one that the question showed, and if nothing is mounted on it
+/// or inside it now.
+pub fn remove(how: How, entry: &Located) -> Result<(), Stopped> {
+    let target = Target::new(&entry.path, entry.id, &entry.kind, &mount_points())
+        .map_err(Stopped::Refused)?;
+    match how {
+        How::Trash => trash(target).map(drop),
+        How::Erase => erase(target),
+    }
+    .map_err(Stopped::Failed)
+}
 
 /// One entry that may be removed. [`Target::new`] is the only way to make one.
 #[derive(Debug)]
@@ -32,6 +59,16 @@ pub enum Refusal {
     HoldsMountPoint(PathBuf),
     OtherDisk,
     SameAs(PathBuf),
+}
+
+impl Refusal {
+    pub fn of(kind: &Kind) -> Result<(), Refusal> {
+        match kind {
+            Kind::OtherDisk => Err(Refusal::OtherDisk),
+            Kind::SameAs(first) => Err(Refusal::SameAs(first.clone())),
+            Kind::File | Kind::Dir => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -62,11 +99,7 @@ impl Target {
         kind: &Kind,
         mount_points: &[PathBuf],
     ) -> Result<Self, Refusal> {
-        match kind {
-            Kind::OtherDisk => return Err(Refusal::OtherDisk),
-            Kind::SameAs(first) => return Err(Refusal::SameAs(first.clone())),
-            Kind::File | Kind::Dir => {}
-        }
+        Refusal::of(kind)?;
         let path = resolve_parent(path);
         let ids = [Some(id), FileId::at(&path).ok()];
         let is_target = |other: &Path| FileId::at(other).is_ok_and(|id| ids.contains(&Some(id)));
