@@ -22,6 +22,7 @@ const ATTR_CMN_ERROR: u32 = 0x2000_0000;
 const EF_MAY_SHARE_BLOCKS: u64 = 1;
 const SF_FIRMLINK: u32 = 0x0080_0000;
 const VDIR: u32 = 2;
+const APFS_ROOT_DIR: u64 = 2;
 const BUFFER_BYTES: usize = 128 * 1024;
 
 pub struct Found<'a> {
@@ -33,8 +34,15 @@ pub struct Found<'a> {
 #[derive(Clone, Copy)]
 pub enum What {
     File { bytes: u64, shared: Option<Storage> },
-    Dir { mounted: bool, firmlink: bool },
+    Dir(Dir),
     Unreadable,
+}
+
+#[derive(Clone, Copy)]
+pub struct Dir {
+    pub mounted: bool,
+    pub firmlink: bool,
+    grafted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -68,6 +76,7 @@ impl Reader {
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(path)?;
+        let mut below_image_root = None;
         loop {
             let count = match fill(&dir, &mut self.buffer) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -80,7 +89,14 @@ impl Reader {
             for _ in 0..count {
                 let length = u32::from_ne_bytes(*rest.first_chunk().unwrap()) as usize;
                 let (record, next) = rest.split_at(length);
-                each(parse(&record[4..]));
+                let mut found = parse(&record[4..]);
+                if let What::Dir(child) = &mut found.what
+                    && child.grafted
+                {
+                    child.mounted |=
+                        !*below_image_root.get_or_insert_with(|| is_below_image_root(&dir));
+                }
+                each(found);
                 rest = next;
             }
         }
@@ -141,10 +157,11 @@ fn parse(record: &[u8]) -> Found<'_> {
     let sharing = fields.u64_if(extended & ATTR_CMNEXT_EXT_FLAGS).unwrap_or(0);
 
     let what = match (object, bytes) {
-        (Some(VDIR), _) => What::Dir {
+        (Some(VDIR), _) => What::Dir(Dir {
             mounted: mount_status != 0,
             firmlink: flags & SF_FIRMLINK != 0,
-        },
+            grafted: clone.is_some_and(|id| differs(id, inode)),
+        }),
         (Some(_), Some(bytes)) => What::File {
             bytes,
             shared: (bytes > 0 && (links > 1 || sharing & EF_MAY_SHARE_BLOCKS != 0)).then(|| {
@@ -168,6 +185,39 @@ fn parse(record: &[u8]) -> Found<'_> {
     }
 }
 
+// macOS shows the content of some disk images, such as the cryptexes of the system, inside a
+// volume without mounting them. The image file already takes the space. Only in such an image does
+// a directory have a clone id that is not its file id: the clone id is the file id in the image.
+fn is_below_image_root(dir: &File) -> bool {
+    let mut wanted = libc::attrlist {
+        bitmapcount: ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: ATTR_CMN_FILEID,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: ATTR_CMNEXT_CLONEID,
+    };
+    let mut record = [0u8; 20];
+    let result = unsafe {
+        libc::fgetattrlist(
+            dir.as_raw_fd(),
+            (&raw mut wanted).cast(),
+            record.as_mut_ptr().cast(),
+            record.len(),
+            FSOPT_ATTR_CMN_EXTENDED,
+        )
+    };
+    let mut fields = Fields(&record[4..]);
+    let inode = fields.u64();
+    let clone = fields.u64();
+    result == 0 && clone != APFS_ROOT_DIR && differs(clone, inode)
+}
+
+fn differs(clone: u64, inode: u64) -> bool {
+    clone != 0 && clone != inode
+}
+
 struct Fields<'a>(&'a [u8]);
 
 impl<'a> Fields<'a> {
@@ -181,12 +231,16 @@ impl<'a> Fields<'a> {
         u32::from_ne_bytes(self.take())
     }
 
+    fn u64(&mut self) -> u64 {
+        u64::from_ne_bytes(self.take())
+    }
+
     fn u32_if(&mut self, returned: u32) -> Option<u32> {
         (returned != 0).then(|| self.u32())
     }
 
     fn u64_if(&mut self, returned: u32) -> Option<u64> {
-        (returned != 0).then(|| u64::from_ne_bytes(self.take()))
+        (returned != 0).then(|| self.u64())
     }
 
     fn name(&mut self) -> &'a OsStr {

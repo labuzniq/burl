@@ -12,8 +12,8 @@ pub fn directories(path: &Path) -> io::Result<Vec<Entry>> {
     let volumes = Volumes::load();
     let mut entries = Vec::new();
     Reader::new().read(path, |found| {
-        if let What::Dir { mounted, .. } = found.what {
-            let kind = volumes.kind(&path.join(found.name), mounted);
+        if let What::Dir(dir) = found.what {
+            let kind = volumes.kind(&path.join(found.name), dir.mounted);
             entries.push(entry(path, &found, kind));
         }
     })?;
@@ -25,8 +25,8 @@ pub(crate) fn entry(dir: &Path, found: &Found, kind: Kind) -> Entry {
     let mut id = found.id;
     // getattrlistbulk returns the id of the directory that a firmlink or a mount point covers.
     // lstat returns the visible one, but it can block on another disk that does not answer.
-    if let What::Dir { mounted, firmlink } = found.what
-        && (mounted || firmlink)
+    if let What::Dir(what) = found.what
+        && (what.mounted || what.firmlink)
         && kind != Kind::OtherDisk
         && let Ok(visible) = dir.join(found.name).symlink_metadata()
     {

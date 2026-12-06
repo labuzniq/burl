@@ -399,6 +399,21 @@ fn the_startup_disk_shows_second_ways_and_other_disks() {
 }
 
 #[test]
+fn a_disk_image_that_macos_shows_inside_a_volume_is_another_disk() {
+    let kinds = |dir: &str| -> Vec<Kind> {
+        let entries = listing::directories(Path::new(dir)).unwrap();
+        entries.into_iter().map(|entry| entry.kind).collect()
+    };
+    let image = kinds("/System/Volumes/Preboot/Cryptexes/OS");
+    assert!(!image.is_empty());
+    assert!(image.iter().all(|kind| *kind == Kind::OtherDisk));
+
+    let inside = kinds("/System/Volumes/Preboot/Cryptexes/OS/System");
+    assert!(!inside.is_empty());
+    assert!(inside.iter().all(|kind| *kind == Kind::Dir));
+}
+
+#[test]
 fn an_entry_has_the_id_that_lstat_returns() {
     for dir in ["/", "/usr", "/System/Volumes"].map(Path::new) {
         let (send, reports) = mpsc::channel();
