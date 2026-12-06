@@ -934,7 +934,7 @@ fn control_characters_in_a_name_never_reach_the_terminal() {
         }
         burl.press(Key::Char('b'));
     }
-    assert!(burl.has("a\u{fffd}[31m\u{fffd}\u{fffd}\u{fffd}b"));
+    assert!(burl.has("a?[31m???b"));
 }
 
 #[test]

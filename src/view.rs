@@ -1,7 +1,4 @@
-use std::{
-    ffi::OsStr,
-    time::{Duration, SystemTime},
-};
+use std::time::{Duration, SystemTime};
 
 use ratatui::{
     Frame,
@@ -18,6 +15,7 @@ use crate::{
     app::{App, Key, Selected, View},
     directory::{BigRow, Shown},
     model::Kind,
+    remove::shown_name,
 };
 
 const SMALLEST: (u16, u16) = (60, 15);
@@ -119,7 +117,7 @@ fn draw_sidebar(buffer: &mut Buffer, area: Rect, app: &App, now: SystemTime) {
             (false, true) => "•",
             (false, false) => " ",
         };
-        let name = clean(line.path.file_name().unwrap_or(line.path.as_os_str()));
+        let name = shown_name(line.path.file_name().unwrap_or(line.path.as_os_str()));
         let measuring = app.measuring().filter(|d| d.path == line.path);
         let label = match (measuring, app.memory.get(&line.path), line.kind) {
             (Some(directory), _, _) => label(directory.total, now),
@@ -167,7 +165,7 @@ fn draw_main(buffer: &mut Buffer, area: Rect, app: &App, selected: &Selected, no
     ])
     .areas(area);
 
-    let path = clean(directory.path.as_os_str());
+    let path = shown_name(directory.path.as_os_str());
     let total = label(directory.total, now);
     let line = row_line(area.width, " ", path.bold(), None, &total);
     buffer.set_line(header.x, header.y, &line, header.width);
@@ -215,7 +213,7 @@ fn content(selected: &Selected, index: usize, now: SystemTime) -> Option<(String
     match selected.view {
         View::Inside => {
             let row = directory.rows.as_ref()?.get(index)?;
-            let mut name = clean(&row.entry.name);
+            let mut name = shown_name(&row.entry.name);
             if row.entry.kind != Kind::File {
                 name.push('/');
             }
@@ -225,7 +223,7 @@ fn content(selected: &Selected, index: usize, now: SystemTime) -> Option<(String
         View::Biggest => {
             let BigRow { file, shown } = directory.biggest.get(index)?;
             let below = file.path.strip_prefix(&directory.path);
-            let path = clean(below.unwrap_or(&file.path).as_os_str());
+            let path = shown_name(below.unwrap_or(&file.path).as_os_str());
             Some((path, file.bytes, label(*shown, now)))
         }
     }
@@ -325,7 +323,7 @@ fn kind_label(kind: &Kind) -> Option<Label> {
     let value = match kind {
         Kind::File | Kind::Dir => return None,
         Kind::OtherDisk => "other disk".to_owned(),
-        Kind::SameAs(path) => format!("same as {}", clean(path.as_os_str())),
+        Kind::SameAs(path) => format!("same as {}", shown_name(path.as_os_str())),
     };
     Some(Label {
         value,
@@ -394,14 +392,6 @@ fn decimal(bytes: u64) -> String {
         value /= 1000.0;
     }
     format!("{value:.1} PB")
-}
-
-fn clean(name: &OsStr) -> String {
-    let unsafe_to_print = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    };
-    name.to_string_lossy().replace(unsafe_to_print, "\u{fffd}")
 }
 
 fn shorten(text: &str, width: usize) -> String {

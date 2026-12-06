@@ -1,7 +1,7 @@
 use std::{
     ffi::OsStr,
     fs::{self, Permissions},
-    io::ErrorKind,
+    io::{Error, ErrorKind},
     os::unix::{
         ffi::OsStrExt,
         fs::{PermissionsExt, symlink},
@@ -332,4 +332,25 @@ fn a_name_is_typed_as_it_is_shown() {
         assert!(name_matches(shown, name));
     }
     assert!(!name_matches("Icon", OsStr::new("Icon\r")));
+}
+
+#[test]
+fn a_name_with_invisible_characters_can_be_typed_and_pasted() {
+    for (name, shown) in [
+        ("10.00\u{202f}AM.png", "10.00 AM.png"),
+        ("a\u{a0}b", "a b"),
+        ("\u{200e}Chat", "?Chat"),
+        ("gpj.\u{202e}txt", "gpj.?txt"),
+    ] {
+        assert_eq!(shown_name(name.as_ref()), shown);
+        assert!(name_matches(shown, name.as_ref()));
+        assert!(name_matches(name, name.as_ref()));
+    }
+}
+
+#[test]
+fn a_directory_that_is_only_in_icloud_is_told_in_plain_words() {
+    let cause = Cause::Io(Error::from_raw_os_error(libc::EDEADLK));
+    let words = "its content is only in iCloud, and burl does not download it";
+    assert_eq!(cause.to_string(), words);
 }

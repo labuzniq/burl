@@ -148,19 +148,31 @@ pub fn erase(target: Target) -> Result<(), Failure> {
 
 /// Says whether the person typed the name of the entry.
 ///
-/// `typed` is compared with [`shown_name`], and composed and decomposed letters are equal.
+/// Both are compared as [`shown_name`] gives them, so what is on the screen can be typed and the
+/// real name can be pasted. Composed and decomposed letters are equal.
 pub fn name_matches(typed: &str, name: &OsStr) -> bool {
-    !typed.is_empty() && typed.nfc().eq(shown_name(name).nfc())
+    !typed.is_empty() && shown_name(typed.as_ref()).nfc().eq(shown_name(name).nfc())
 }
 
 /// The name in a form that a terminal can show and a person can type.
 ///
-/// Each control character and each byte sequence that is not UTF-8 becomes `?`.
+/// Each character that is invisible or changes the direction of the text becomes `?`, and so does
+/// each byte sequence that is not UTF-8. Each kind of space becomes a plain one.
 pub fn shown_name(name: &OsStr) -> String {
-    name.to_string_lossy().replace(
-        |c: char| c.is_control() || c == char::REPLACEMENT_CHARACTER,
-        "?",
-    )
+    let shown = |c: char| match c {
+        char::REPLACEMENT_CHARACTER
+        | '\u{61c}'
+        | '\u{200b}'
+        | '\u{200e}'
+        | '\u{200f}'
+        | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{2069}'
+        | '\u{feff}' => '?',
+        c if c.is_control() => '?',
+        c if c.is_whitespace() => ' ',
+        c => c,
+    };
+    name.to_string_lossy().chars().map(shown).collect()
 }
 
 struct Eraser {
@@ -268,6 +280,10 @@ impl fmt::Display for Cause {
             Self::Replaced => f.write_str("something else is now at this path"),
             Self::OtherVolume => f.write_str("another volume is mounted here"),
             Self::AlreadyInTrash => f.write_str("it is already in the Trash"),
+            // macOS returns EDEADLK for a directory that it would have to download first.
+            Self::Io(error) if error.raw_os_error() == Some(libc::EDEADLK) => {
+                f.write_str("its content is only in iCloud, and burl does not download it")
+            }
             Self::Io(error) => write!(f, "{error}"),
             Self::TrashRefused(message) => f.write_str(&shown_name(message.as_ref())),
         }
