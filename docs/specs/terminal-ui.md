@@ -121,6 +121,11 @@ If nothing brings it back, the note says so.
 
 ## Administrator rights
 
-- `a` leaves the interface for the password question of `sudo`, then returns.
+- `a` works when the selected directory cannot be read, or when its total leaves directories out. It does not work while a removal runs.
+- `a` leaves the interface for the password question of `sudo`, then returns. The running walk goes on until the rights are given.
+- If the password is cancelled or refused, one line says so and nothing else changes.
 - `sudo` starts a second `burl` that only measures. It sends sizes back and ends when the walk ends, when the walk is stopped, or when `burl` quits.
+- If the sizes stop before the end of the walk, one line says so, and the sizes stay marked as unfinished.
 - A directory that still cannot be read keeps its mark.
+- The next walk of the directory runs without administrator rights.
+- If `burl` itself is started with administrator rights, it only measures: `t` and `e` are refused with one line that says why.

@@ -1,8 +1,12 @@
 use std::{
-    env, io, iter,
+    any::Any,
+    collections::VecDeque,
+    env,
+    io::{self, Write},
+    iter,
     mem::ManuallyDrop,
     panic,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process,
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -10,13 +14,15 @@ use std::{
 };
 
 use ratatui::{
-    DefaultTerminal,
+    DefaultTerminal, Terminal,
+    backend::CrosstermBackend,
     crossterm::{
         event::{
             self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent,
             KeyEventKind, KeyModifiers,
         },
         execute,
+        terminal::{Clear, ClearType, EnterAlternateScreen, enable_raw_mode},
     },
 };
 use signal_hook::{
@@ -25,28 +31,31 @@ use signal_hook::{
 };
 
 use crate::{
+    administrator::{self, Granted},
     app::{App, Effect, Input, Key},
     listing,
     memory::Memory,
-    remove, view,
+    remove::{self, shown_name},
+    view,
     walk::Walk,
 };
 
 const FRAME: Duration = Duration::from_millis(33);
 const AGES: Duration = Duration::from_secs(10);
 
-pub fn run() -> io::Result<()> {
+pub fn run(sudo: &Path) -> io::Result<()> {
     end_on_any_panic();
     let (sender, inputs) = mpsc::channel();
     send_signals(sender.clone())?;
     // Terminal prints an error when it is dropped, and printing panics when the window is gone.
     let mut terminal = ManuallyDrop::new(ratatui::try_init()?);
+    let (key_handled, handled) = mpsc::channel();
     thread::spawn({
         let sender = sender.clone();
-        move || send_keys(&sender)
+        move || send_keys(&sender, &handled)
     });
     let result = execute!(io::stdout(), EnableBracketedPaste)
-        .and_then(|()| run_app(&mut terminal, sender, &inputs));
+        .and_then(|()| run_app(&mut terminal, sender, &inputs, &key_handled, sudo));
     let _ = execute!(io::stdout(), DisableBracketedPaste);
     let _ = terminal.show_cursor();
     let _ = ratatui::try_restore();
@@ -65,14 +74,18 @@ fn end_on_any_panic() {
 fn send_signals(sender: Sender<Input>) -> io::Result<()> {
     let mut signals = Signals::new([SIGHUP, SIGINT, SIGTERM])?;
     thread::spawn(move || {
-        for _ in signals.forever() {
-            let _ = sender.send(Input::Key(Key::Interrupt));
+        for signal in signals.forever() {
+            // In raw mode, macOS sends Ctrl-C as a key. While sudo asks for the password it sends a
+            // signal, to burl too, and only sudo must end.
+            if signal != SIGINT {
+                let _ = sender.send(Input::Key(Key::Interrupt));
+            }
         }
     });
     Ok(())
 }
 
-fn send_keys(sender: &Sender<Input>) {
+fn send_keys(sender: &Sender<Input>, handled: &Receiver<()>) {
     loop {
         let input = match event::read() {
             Ok(Event::Key(event)) => key(event).map(Input::Key),
@@ -81,8 +94,10 @@ fn send_keys(sender: &Sender<Input>) {
             Ok(_) => None,
             Err(_) => Some(Input::Key(Key::Interrupt)),
         };
-        let ends = matches!(input, Some(Input::Key(Key::Interrupt)));
-        if input.is_some_and(|input| sender.send(input).is_err()) || ends {
+        let is_key = matches!(input, Some(Input::Key(_)));
+        if input.is_some_and(|input| sender.send(input).is_err())
+            || is_key && handled.recv().is_err()
+        {
             return;
         }
     }
@@ -114,20 +129,23 @@ fn run_app(
     terminal: &mut DefaultTerminal,
     sender: Sender<Input>,
     inputs: &Receiver<Input>,
+    key_handled: &Sender<()>,
+    sudo: &Path,
 ) -> io::Result<()> {
     let file = Memory::file();
     let memory = file.as_deref().map(Memory::load).unwrap_or_default();
     let home = env::var_os("HOME").unwrap_or_default().into();
-    let (mut app, effects) = App::new(memory, home, SystemTime::now());
+    let (mut app, effects) = App::new(memory, home, remove::is_administrator(), SystemTime::now());
     let mut hands = Hands {
         sender,
         file,
         walk: None,
+        granted: None,
     };
     for effect in effects {
         hands.perform(effect, &app);
     }
-    let ended = interact(terminal, inputs, &mut app, &mut hands);
+    let ended = interact(terminal, inputs, key_handled, sudo, &mut app, &mut hands);
     if ended.is_err() {
         for effect in app.handle(Input::Key(Key::Interrupt), SystemTime::now()) {
             hands.perform(effect, &app);
@@ -143,6 +161,8 @@ fn run_app(
 fn interact(
     terminal: &mut DefaultTerminal,
     inputs: &Receiver<Input>,
+    key_handled: &Sender<()>,
+    sudo: &Path,
     app: &mut App,
     hands: &mut Hands,
 ) -> io::Result<()> {
@@ -156,12 +176,25 @@ fn interact(
         let first = inputs.recv_timeout(wait).unwrap_or(Input::Tick);
         let mut pressed = false;
         for input in iter::once(first).chain(inputs.try_iter()) {
-            pressed |= matches!(input, Input::Key(_));
-            for effect in app.handle(input, SystemTime::now()) {
-                if effect == Effect::Quit {
-                    return Ok(());
+            let is_key = matches!(input, Input::Key(_));
+            let mut effects = VecDeque::from(app.handle(input, SystemTime::now()));
+            while let Some(effect) = effects.pop_front() {
+                match effect {
+                    Effect::Quit => return Ok(()),
+                    Effect::AskAdministrator(path) => {
+                        hands.granted = outside(terminal, || ask(sudo, &path))?;
+                        let answer = match hands.granted {
+                            Some(_) => Input::RightsGiven,
+                            None => Input::RightsRefused,
+                        };
+                        effects.extend(app.handle(answer, SystemTime::now()));
+                    }
+                    effect => hands.perform(effect, app),
                 }
-                hands.perform(effect, app);
+            }
+            if is_key {
+                pressed = true;
+                let _ = key_handled.send(());
             }
         }
         waiting_to_draw = !pressed && drawn.elapsed() < FRAME;
@@ -174,10 +207,40 @@ fn interact(
     }
 }
 
+fn ask(sudo: &Path, path: &Path) -> Option<Granted> {
+    let name = shown_name(path.as_os_str());
+    let _ = writeln!(
+        io::stdout(),
+        "burl needs administrator rights to measure {name}.\n\
+         It uses them only to measure, never to delete."
+    );
+    administrator::ask(sudo, &env::current_exe().ok()?, path)
+}
+
+fn outside<T>(terminal: &mut DefaultTerminal, work: impl FnOnce() -> T) -> io::Result<T> {
+    while event::poll(Duration::ZERO)? {
+        event::read()?;
+    }
+    execute!(io::stdout(), DisableBracketedPaste)?;
+    terminal.show_cursor()?;
+    ratatui::try_restore()?;
+    let result = work();
+    enable_raw_mode()?;
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        Clear(ClearType::All)
+    )?;
+    *terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    Ok(result)
+}
+
 struct Hands {
     sender: Sender<Input>,
     file: Option<PathBuf>,
-    walk: Option<Walk>,
+    walk: Option<Box<dyn Any>>,
+    granted: Option<Granted>,
 }
 
 impl Hands {
@@ -185,9 +248,20 @@ impl Hands {
         let sender = self.sender.clone();
         match effect {
             Effect::StartWalk(id, path) => {
-                self.walk = Some(Walk::start(path, move |report| {
+                self.walk = Some(Box::new(Walk::start(path, move |report| {
                     let _ = sender.send(Input::Walk(id, report));
-                }));
+                })));
+            }
+            Effect::StartAdministratorWalk(id) => {
+                let granted = self.granted.take();
+                self.walk = granted.map(|granted| -> Box<dyn Any> {
+                    Box::new(granted.measure(move |report| {
+                        let _ = sender.send(match report {
+                            Some(report) => Input::Walk(id, report),
+                            None => Input::WalkBroke(id),
+                        });
+                    }))
+                });
             }
             Effect::StopWalk => self.walk = None,
             Effect::ListDirectories(path) => {
@@ -206,7 +280,7 @@ impl Hands {
                     let _ = app.memory.save(file);
                 }
             }
-            Effect::Quit => {}
+            Effect::AskAdministrator(_) | Effect::Quit => {}
         }
     }
 }

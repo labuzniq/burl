@@ -31,6 +31,7 @@ const KEYS: &[Hint] = &[
     (&[Key::Char('b')], "b", "biggest files"),
     (&[Key::Char('t')], "t", "trash"),
     (&[Key::Char('e')], "e", "erase"),
+    (&[Key::Char('a')], "a", "administrator"),
     (&[Key::Char('q')], "q", "quit"),
 ];
 const TRASH_KEYS: &[Hint] = &[
@@ -269,7 +270,9 @@ fn draw_main(buffer: &mut Buffer, area: Rect, app: &App, selected: &Selected, no
         1 => notes.push("1 directory unreadable".to_owned()),
         unread => notes.push(format!("{unread} directories unreadable")),
     }
-    if app.measuring_selected() {
+    if app.measuring_as_administrator() {
+        notes.push("measuring as administrator".to_owned());
+    } else if app.measuring_selected() {
         notes.push("measuring".to_owned());
     }
     while notes.join(" · ").width() >= caption.width.into() {
