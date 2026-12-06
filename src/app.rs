@@ -127,6 +127,9 @@ impl App {
             }
             Input::Walk(id, report) => self.report(id, report, now, &mut effects),
             Input::Directories(path, listed) => {
+                if listed.is_err() {
+                    self.memory.forget_tree(&path);
+                }
                 let cursor = self.sidebar.cursor.clone();
                 self.sidebar.listed(path, listed);
                 if self.sidebar.cursor != cursor {

@@ -50,6 +50,11 @@ impl Memory {
         for above in path.ancestors() {
             self.sizes.remove(above.as_os_str());
         }
+        self.forget_tree(path);
+    }
+
+    pub fn forget_tree(&mut self, path: &Path) {
+        self.sizes.remove(path.as_os_str());
         self.forget_below(path, |_, _| true);
     }
 

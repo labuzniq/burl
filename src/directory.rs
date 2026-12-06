@@ -81,8 +81,14 @@ impl Directory {
                             continue;
                         };
                         row.shown.update(measure, now);
-                        if let (Measure::Final(size), Kind::Dir) = (measure, &row.entry.kind) {
-                            finished.push((row.entry.name.clone().into(), size));
+                        match (measure, &row.entry.kind) {
+                            (Measure::Final(size), Kind::Dir) => {
+                                finished.push((row.entry.name.clone().into(), size));
+                            }
+                            (Measure::NoAccess, _) => {
+                                memory.forget_tree(&self.path.join(&row.entry.name));
+                            }
+                            _ => {}
                         }
                     }
                     rows.sort();
@@ -105,6 +111,7 @@ impl Directory {
                         true
                     }
                     Measure::NoAccess => {
+                        memory.forget_tree(&self.path);
                         self.rows = None;
                         self.biggest.clear();
                         true

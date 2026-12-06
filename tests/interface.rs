@@ -845,6 +845,43 @@ fn a_directory_that_cannot_be_read_says_so() {
 }
 
 #[test]
+fn a_directory_that_turns_out_unreadable_loses_its_remembered_size() {
+    let memory = [
+        ("/Library", 3 * GB, DAY),
+        ("/Library/Fonts", 2 * GB, DAY),
+        ("/Users", 5 * GB, DAY),
+        ("/Users/ann", 4 * GB, DAY),
+        ("/opt", 6 * GB, DAY),
+    ];
+    let mut burl = Burl::with_memory(remember(&memory));
+    burl.press(Key::Down);
+    burl.press(SPACE);
+    burl.report(progress(&[], Measure::NoAccess));
+    assert!(burl.sidebar()[1].ends_with("no access"));
+    burl.press(SPACE);
+    burl.report(Report::Listed(vec![dir("Fonts")]));
+    burl.report(progress(&[], counting(0)));
+    assert_eq!(burl.rows(), ["›Fonts/ …"]);
+
+    burl.press(Key::Down);
+    burl.press(Key::Right);
+    let gone = Err(io::ErrorKind::NotFound.into());
+    burl.handle(Input::Directories("/Users".into(), gone));
+    assert!(burl.sidebar()[2].ends_with("no access"));
+
+    burl.press(Key::Up);
+    burl.press(Key::Up);
+    burl.press(SPACE);
+    burl.report(Report::Listed(vec![
+        dir("Library"),
+        dir("Users"),
+        dir("opt"),
+    ]));
+    burl.report(progress(&[(2, Measure::NoAccess)], counting(0)));
+    assert!(!burl.sidebar()[3].contains("6.0 GB"));
+}
+
+#[test]
 fn control_characters_in_a_name_never_reach_the_terminal() {
     let mut burl = Burl::selected(
         "/Users",

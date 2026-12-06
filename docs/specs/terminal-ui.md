@@ -92,6 +92,7 @@ Units are decimal, as in Finder. A mark never depends on color alone.
 - Directories of 1 MB or more are remembered in `~/Library/Caches/burl`, readable only by the person.
 - A damaged or missing file means that nothing is remembered. It is never an error.
 - A walk that has ended forgets the directories below that it did not find. It keeps those on another disk, because it did not look there.
+- A directory that turns out to be gone or unreadable is forgotten, with everything below it.
 
 ## Notes
 
