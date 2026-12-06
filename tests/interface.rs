@@ -20,6 +20,7 @@ struct Burl {
     app: App,
     now: SystemTime,
     walk: WalkId,
+    window: (u16, u16),
 }
 
 impl Burl {
@@ -27,8 +28,12 @@ impl Burl {
         let now = start();
         let (app, effects) = App::new(memory, "/Users/ann".into(), now);
         assert_eq!(effects, [list("/")]);
-        let walk = WalkId(0);
-        let mut burl = Burl { app, now, walk };
+        let mut burl = Burl {
+            app,
+            now,
+            walk: WalkId(0),
+            window: (100, 20),
+        };
         burl.listed("/", &["Library", "Users", "opt"]);
         burl
     }
@@ -63,6 +68,12 @@ impl Burl {
     }
 
     fn handle(&mut self, input: Input) -> Vec<Effect> {
+        let effects = self.handle_before_a_frame(input);
+        self.draw();
+        effects
+    }
+
+    fn handle_before_a_frame(&mut self, input: Input) -> Vec<Effect> {
         let effects = self.app.handle(input, self.now);
         for effect in &effects {
             if let Effect::StartWalk(id, _) = effect {
@@ -74,6 +85,20 @@ impl Burl {
 
     fn press(&mut self, key: Key) -> Vec<Effect> {
         self.handle(Input::Key(key))
+    }
+
+    fn draw(&mut self) {
+        let (_, whole) = self.frame(self.window);
+        self.app.drawn(whole, self.now);
+    }
+
+    fn resize(&mut self, width: u16, height: u16) {
+        self.window = (width, height);
+        assert_eq!(self.handle(Input::Resized), []);
+    }
+
+    fn paste(&mut self, text: &str) {
+        assert_eq!(self.handle(Input::Paste(text.into())), []);
     }
 
     fn wait(&mut self, milliseconds: u64) -> Vec<Effect> {
@@ -90,6 +115,12 @@ impl Burl {
         for char in name.chars() {
             assert_eq!(self.press(Key::Char(char)), []);
         }
+    }
+
+    fn trash(&mut self) -> Vec<Effect> {
+        assert_eq!(self.press(Key::Char('t')), []);
+        self.wait(300);
+        self.press(Key::Char('y'))
     }
 
     fn erase(&mut self, name: &str) -> Vec<Effect> {
@@ -115,16 +146,21 @@ impl Burl {
         Effect::StartWalk(self.walk, path.into())
     }
 
-    fn buffer(&self, width: u16, height: u16) -> Buffer {
+    fn frame(&self, (width, height): (u16, u16)) -> (Buffer, bool) {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut whole = false;
         terminal
-            .draw(|frame| view::draw(frame, &self.app, self.now))
+            .draw(|frame| whole = view::draw(frame, &self.app, self.now))
             .unwrap();
-        terminal.backend().buffer().clone()
+        (terminal.backend().buffer().clone(), whole)
+    }
+
+    fn buffer(&self, width: u16, height: u16) -> Buffer {
+        self.frame((width, height)).0
     }
 
     fn screen(&self) -> Vec<String> {
-        lines(&self.buffer(100, 20))
+        lines(&self.frame(self.window).0)
     }
 
     fn sidebar(&self) -> Vec<String> {
@@ -599,12 +635,12 @@ fn a_walk_ahead_starts_after_a_rest_and_stops_when_the_cursor_moves_on() {
 fn the_root_is_measured_ahead_when_the_person_does_nothing() {
     let mut burl = Burl::new();
     assert_eq!(
-        burl.app.rest_left(burl.now),
+        burl.app.next_tick(burl.now),
         Some(Duration::from_millis(150))
     );
     let effects = burl.wait(150);
     assert_eq!(effects, [burl.start_of("/")]);
-    assert_eq!(burl.app.rest_left(burl.now), None);
+    assert_eq!(burl.app.next_tick(burl.now), None);
 }
 
 #[test]
@@ -1073,6 +1109,7 @@ fn t_asks_once_and_only_y_moves_the_entry_to_the_trash() {
     assert!(burl.has("Move this to the Trash?"));
     assert!(burl.has(" /Users/ann/films "));
     assert!(burl.has("Size: 12.3 GB…"));
+    burl.wait(300);
     assert!(burl.footer().ends_with("y move to the Trash esc keep it"));
 
     for key in [
@@ -1212,16 +1249,120 @@ fn the_whole_path_is_readable_in_a_small_window() {
 }
 
 #[test]
-fn a_path_that_no_window_can_hold_is_marked_as_shortened() {
-    let path = format!("/Users/{}/end", "d".repeat(1000));
+fn y_counts_only_after_the_question_was_on_the_screen_for_300_ms() {
     let mut burl = Burl::in_main("/Users", vec![dir("ann")]);
-    burl.report(biggest(&[(&path, GB)], counting(GB)));
-    burl.press(Key::Char('b'));
-    burl.press(Key::Char('e'));
-    let screen = lines(&burl.buffer(60, 15)).join("");
-    for text in ["Erase this", "/Users/d", "…", "d/end", "Size", "> ", "esc"] {
-        assert!(screen.contains(text), "{text}: {screen}");
+    burl.report(progress(&[(0, done(GB))], done(GB)));
+    burl.press(Key::Char('t'));
+    burl.wait(200);
+    assert_eq!(burl.press(Key::Char('y')), []);
+    burl.wait(99);
+    assert_eq!(burl.press(Key::Char('y')), []);
+    assert!(burl.has("Move this to the Trash?"));
+    assert!(burl.footer().ends_with("esc keep it"));
+    assert!(!burl.footer().contains("y move"));
+
+    let next = burl.app.next_tick(burl.now);
+    assert_eq!(next, Some(Duration::from_millis(1)));
+    burl.wait(1);
+    assert!(burl.footer().contains("y move to the Trash"));
+    assert_eq!(burl.app.next_tick(burl.now), None);
+    let trash = remove(How::Trash, "/Users/ann", Kind::Dir);
+    assert_eq!(burl.press(Key::Char('y')), [trash]);
+}
+
+#[test]
+fn an_answer_before_the_question_is_on_the_screen_does_nothing() {
+    for keys in ["ty", "eann"] {
+        let mut burl = Burl::in_main("/Users", vec![dir("ann")]);
+        let keys = keys.chars().map(Key::Char).chain([Key::Enter]);
+        for key in keys {
+            burl.now += Duration::from_secs(1);
+            assert_eq!(burl.handle_before_a_frame(Input::Key(key)), []);
+        }
+        burl.draw();
+        assert!(burl.has("this"));
+        assert!(!burl.has("> a"));
+        assert_eq!(burl.press(Key::Enter), []);
     }
+}
+
+#[test]
+fn only_escape_works_while_the_window_cannot_show_the_whole_question() {
+    let path = format!("/Users/{}/end", "d".repeat(1000));
+    for (path, window, needed) in [
+        ("/Users/end", (59, 15), "60x15"),
+        ("/Users/end", (60, 14), "60x15"),
+        (&path, (60, 15), "60x24"),
+    ] {
+        for (ask, answer) in [('t', "y"), ('e', "end")] {
+            let mut burl = Burl::in_main("/Users", vec![dir("ann")]);
+            burl.report(biggest(&[(path, GB)], counting(GB)));
+            burl.press(Key::Char('b'));
+            burl.resize(window.0, window.1);
+            burl.press(Key::Char(ask));
+            burl.wait(1000);
+            burl.type_name(answer);
+            burl.paste(answer);
+            assert_eq!(burl.press(Key::Enter), []);
+            let screen = burl.screen().join(" ");
+            assert!(screen.contains("too small to show the question"));
+            assert!(ask == 't' || screen.contains(needed), "{screen}");
+            assert!(screen.contains("Esc keeps the entry"), "{screen}");
+
+            burl.resize(100, 30);
+            assert!(burl.has("this"));
+            assert!(!burl.has("> end"));
+            assert_eq!(burl.press(Key::Char('y')), []);
+            burl.resize(window.0, window.1);
+            burl.press(Key::Escape);
+            burl.resize(100, 30);
+            assert!(!burl.has("this"));
+        }
+    }
+}
+
+#[test]
+fn a_resize_takes_the_question_off_the_screen_until_the_next_frame() {
+    let mut burl = Burl::in_main("/Users", vec![dir("ann")]);
+    burl.press(Key::Char('t'));
+    burl.wait(300);
+    assert_eq!(burl.handle_before_a_frame(Input::Resized), []);
+    assert_eq!(burl.handle_before_a_frame(Input::Key(Key::Char('y'))), []);
+    burl.draw();
+    assert_eq!(burl.press(Key::Char('y')), []);
+    burl.wait(300);
+    assert_eq!(burl.press(Key::Char('y')).len(), 1);
+
+    let mut burl = Burl::in_main("/Users", vec![dir("ann")]);
+    burl.press(Key::Char('e'));
+    burl.type_name("ann");
+    burl.resize(50, 10);
+    assert_eq!(burl.press(Key::Enter), []);
+    burl.resize(100, 20);
+    assert!(burl.has("> ann "));
+    assert_eq!(burl.press(Key::Enter).len(), 1);
+}
+
+#[test]
+fn pasted_text_goes_only_into_the_name_and_without_its_line_breaks() {
+    let mut burl = Burl::in_main("/Users", vec![dir("ann"), dir("ben")]);
+    let before = burl.screen();
+    burl.paste("party q\r\n");
+    assert_eq!(burl.screen(), before);
+
+    burl.press(Key::Char('t'));
+    burl.wait(300);
+    burl.paste("y");
+    burl.paste("y\n");
+    assert!(burl.has("Move this to the Trash?"));
+    burl.press(Key::Escape);
+
+    burl.press(Key::Char('e'));
+    burl.paste("a\nn\r");
+    burl.paste("n\r\n");
+    assert!(burl.has("> ann "));
+    let erase = remove(How::Erase, "/Users/ann", Kind::Dir);
+    assert_eq!(burl.press(Key::Enter), [erase]);
 }
 
 #[test]
@@ -1263,12 +1404,13 @@ fn the_biggest_files_can_be_removed() {
     burl.press(Key::Char('t'));
     assert!(burl.has(" /Users/ann/b.mov "));
     assert!(burl.has("Size: 1.0 GB"));
+    burl.press(Key::Escape);
     let entry = Located {
         path: "/Users/ann/b.mov".into(),
         id: id("/Users/ann/b.mov"),
         kind: Kind::File,
     };
-    let effects = burl.press(Key::Char('y'));
+    let effects = burl.trash();
     assert_eq!(effects, [Effect::Remove(How::Trash, entry)]);
     assert_eq!(burl.rows(), ["ann/a.mov 3.0 GB", "›ann/b.mov moving…"]);
 
@@ -1389,8 +1531,7 @@ fn a_removed_entry_is_gone_from_both_panes_and_a_walk_does_not_bring_it_back() {
     burl.press(Key::Tab);
     burl.report(Report::Listed(vec![dir("ann"), dir("ben"), file("c", 5)]));
     let old_walk = burl.walk;
-    burl.press(Key::Char('t'));
-    burl.press(Key::Char('y'));
+    burl.trash();
     burl.handle(Input::Walk(
         old_walk,
         Report::Progress {

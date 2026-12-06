@@ -12,9 +12,9 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    app::{App, Key, Removal, Selected, View},
+    app::{Answer, App, Key, Question, Removal, Selected, View},
     directory::{BigRow, Shown},
-    model::{Kind, Located},
+    model::Kind,
     remove::{How, shown_name},
 };
 
@@ -48,25 +48,40 @@ const AGE: usize = 4;
 const READABLE_NAME: usize = 10;
 const WITH_BARS: usize = 64;
 
-pub fn draw(frame: &mut Frame, app: &App, now: SystemTime) {
+/// Draws a frame, and says whether the window is large enough for it.
+///
+/// A question is drawn in full, or not at all.
+pub fn draw(frame: &mut Frame, app: &App, now: SystemTime) -> bool {
     let area = frame.area();
     let buffer = frame.buffer_mut();
-    if area.width < SMALLEST.0 || area.height < SMALLEST.1 {
-        let (width, height) = SMALLEST;
+    let width = area.width.max(SMALLEST.0);
+    let (keys, question) = match &app.removal {
+        Removal::Asking(asked) => {
+            let keys = match asked.answer {
+                Answer::Yes => TRASH_KEYS,
+                Answer::Name(_) => ERASE_KEYS,
+            };
+            (keys, Some(question(app, asked, width, now)))
+        }
+        Removal::Idle | Removal::Running(..) => (KEYS, None),
+    };
+    let footer_height = key_lines(keys, width, |_| true).len() as u16;
+    let question_height = question.as_ref().map_or(0, Vec::len) as u16;
+    let height = SMALLEST.1.max(question_height + footer_height);
+    if area.width < width || area.height < height {
+        let [purpose, way_out] = match question {
+            Some(_) => [" to show the question", " Esc keeps the entry."],
+            None => ["", ""],
+        };
         let text = format!(
-            "The window is too small. burl needs {width}x{height}, and this is {}x{}.",
+            "The window is too small{purpose}. burl needs {width}x{height}, and this is {}x{}.{way_out}",
             area.width, area.height
         );
         let text = Paragraph::new(text).wrap(Wrap { trim: true });
-        return text.render(area, buffer);
+        text.render(area, buffer);
+        return false;
     }
-    let keys = match app.removal {
-        Removal::AskingTrash(_) => TRASH_KEYS,
-        Removal::AskingErase { .. } => ERASE_KEYS,
-        Removal::Idle | Removal::Running(..) => KEYS,
-    };
-    let footer_height = key_lines(keys, area.width, |_| true).len() as u16;
-    let notice = notice(app, area.width, area.height - footer_height, now);
+    let notice = question.unwrap_or_else(|| notice(app, area.width, area.height - footer_height));
     let [panes, notice_area, footer] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(notice.len() as u16),
@@ -91,21 +106,14 @@ pub fn draw(frame: &mut Frame, app: &App, now: SystemTime) {
     Clear.render(notice_area, buffer);
     Paragraph::new(notice).render(notice_area, buffer);
     let keys = key_lines(keys, area.width, |keys| {
-        keys.iter().any(|key| app.works(*key))
+        keys.iter().any(|key| app.works(*key, now))
     });
     Paragraph::new(keys).render(footer, buffer);
+    true
 }
 
-fn notice(app: &App, width: u16, height: u16, now: SystemTime) -> Vec<Line<'static>> {
+fn notice(app: &App, width: u16, height: u16) -> Vec<Line<'static>> {
     let text = match (&app.removal, &app.message) {
-        (Removal::AskingTrash(entry), _) => {
-            let title = "Move this to the Trash?";
-            return question(app, title, entry, None, (width, height), now);
-        }
-        (Removal::AskingErase { entry, typed }, _) => {
-            let title = "Erase this for good? It does not go to the Trash.";
-            return question(app, title, entry, Some(typed), (width, height), now);
-        }
         (_, Some(message)) => message.clone(),
         (Removal::Running(how, entry), None) => {
             let name = shown_name(entry.path.file_name().unwrap_or_default());
@@ -114,52 +122,43 @@ fn notice(app: &App, width: u16, height: u16, now: SystemTime) -> Vec<Line<'stat
                 How::Erase => format!("Erasing {name}. If you quit, it stops part way."),
             }
         }
-        (Removal::Idle, None) => app.note().unwrap_or_default().to_owned(),
+        (Removal::Idle | Removal::Asking(_), None) => app.note().unwrap_or_default().to_owned(),
     };
     let lines = wrap(&text, width - 2).into_iter().take(height.into());
     lines.map(|line| Line::from(format!(" {line}"))).collect()
 }
 
-fn question(
-    app: &App,
-    title: &'static str,
-    entry: &Located,
-    typed: Option<&String>,
-    (width, height): (u16, u16),
-    now: SystemTime,
-) -> Vec<Line<'static>> {
+fn question(app: &App, asked: &Question, width: u16, now: SystemTime) -> Vec<Line<'static>> {
     let width = usize::from(width);
-    let size = label(app.shown(&entry.path), now).compact();
-    let mut below_path = vec![Line::from(format!(" Size: {size}"))];
-    if let Some(typed) = typed {
-        let name = shown_name(entry.path.file_name().unwrap_or_default());
-        let [before, after] = [" Type ", ", then press Enter."];
-        let name = shorten(&name, width - before.width() - after.width());
-        below_path.push(Line::from(vec![before.into(), name.bold(), after.into()]));
-
-        let typed = shown_name(typed.as_ref());
-        let mut ends = typed
-            .grapheme_indices(true)
-            .map(|(start, _)| &typed[start..]);
-        let end = ends
-            .find(|end| end.width() + 4 <= width)
-            .unwrap_or_default();
-        let end = end.to_owned();
-        below_path.push(Line::from(vec![" > ".into(), end.into(), " ".reversed()]));
-    }
-
+    let title = match asked.answer {
+        Answer::Yes => "Move this to the Trash?",
+        Answer::Name(_) => "Erase this for good? It does not go to the Trash.",
+    };
     let mut lines = vec![
         Line::from("─".repeat(width)).dim(),
         Line::from(format!(" {title}")).bold(),
     ];
-    let room = usize::from(height) - lines.len() - below_path.len();
-    let path = shown_name(entry.path.as_os_str());
-    let mut path_lines = cut(&path, width - 2);
-    if path_lines.len() > room {
-        path_lines = cut(&shorten(&path, room * (width - 3)), width - 2);
+    let path = cut(&shown_name(asked.entry.path.as_os_str()), width - 2);
+    lines.extend(path.iter().map(|line| Line::from(format!(" {line}"))));
+    let size = label(app.shown(&asked.entry.path), now).compact();
+    lines.push(Line::from(format!(" Size: {size}")));
+
+    if let Answer::Name(typed) = &asked.answer {
+        let name = shown_name(asked.entry.path.file_name().unwrap_or_default());
+        let [before, after] = [" Type ", ", then press Enter."];
+        let name = shorten(&name, width - before.width() - after.width());
+        lines.push(Line::from(vec![before.into(), name.bold(), after.into()]));
+
+        let typed = shown_name(typed.as_ref());
+        let mut used = 4;
+        let end = typed.graphemes(true).rev().take_while(|grapheme| {
+            used += grapheme.width();
+            used <= width
+        });
+        let end: usize = end.map(str::len).sum();
+        let end = typed[typed.len() - end..].to_owned();
+        lines.push(Line::from(vec![" > ".into(), end.into(), " ".reversed()]));
     }
-    lines.extend(path_lines.iter().map(|line| Line::from(format!(" {line}"))));
-    lines.extend(below_path);
     lines
 }
 

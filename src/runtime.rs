@@ -11,7 +11,13 @@ use std::{
 
 use ratatui::{
     DefaultTerminal,
-    crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    crossterm::{
+        event::{
+            self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent,
+            KeyEventKind, KeyModifiers,
+        },
+        execute,
+    },
 };
 use signal_hook::{
     consts::{SIGHUP, SIGINT, SIGTERM},
@@ -39,7 +45,9 @@ pub fn run() -> io::Result<()> {
         let sender = sender.clone();
         move || send_keys(&sender)
     });
-    let result = run_app(&mut terminal, sender, &inputs);
+    let result = execute!(io::stdout(), EnableBracketedPaste)
+        .and_then(|()| run_app(&mut terminal, sender, &inputs));
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
     let _ = terminal.show_cursor();
     let _ = ratatui::try_restore();
     result
@@ -48,6 +56,7 @@ pub fn run() -> io::Result<()> {
 fn end_on_any_panic() {
     let print = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
         print(info);
         process::exit(101);
     }));
@@ -67,7 +76,8 @@ fn send_keys(sender: &Sender<Input>) {
     loop {
         let input = match event::read() {
             Ok(Event::Key(event)) => key(event).map(Input::Key),
-            Ok(Event::Resize(..)) => Some(Input::Tick),
+            Ok(Event::Paste(text)) => Some(Input::Paste(text)),
+            Ok(Event::Resize(..)) => Some(Input::Resized),
             Ok(_) => None,
             Err(_) => Some(Input::Key(Key::Interrupt)),
         };
@@ -139,7 +149,7 @@ fn interact(
     let mut waiting_to_draw = true;
     let mut drawn = Instant::now();
     loop {
-        let mut wait = app.rest_left(SystemTime::now()).unwrap_or(AGES);
+        let mut wait = app.next_tick(SystemTime::now()).unwrap_or(AGES);
         if waiting_to_draw {
             wait = wait.min(FRAME.saturating_sub(drawn.elapsed()));
         }
@@ -156,7 +166,9 @@ fn interact(
         }
         waiting_to_draw = !pressed && drawn.elapsed() < FRAME;
         if !waiting_to_draw {
-            terminal.draw(|frame| view::draw(frame, app, SystemTime::now()))?;
+            let mut whole = false;
+            terminal.draw(|frame| whole = view::draw(frame, app, SystemTime::now()))?;
+            app.drawn(whole, SystemTime::now());
             drawn = Instant::now();
         }
     }

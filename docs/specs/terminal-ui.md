@@ -107,7 +107,9 @@ If nothing brings it back, the note says so.
 - Both questions show the full path, on as many lines as it needs, and the size, with its marks.
 - `t` goes ahead only on `y`. `e` goes ahead only on Enter after the person typed the entry's name. Esc stops either one.
 - A name is shown in a form that can be typed: a character that cannot be seen is `?`, unless it is part of an emoji, and every kind of space is a plain one.
-- The real name can also be pasted.
+- The real name can also be pasted. Pasted text goes only into that name, without its line breaks. Everywhere else `burl` ignores it.
+- An answer counts only for a question that the person could see. `y` counts after the whole question was on the screen for 300 ms; an earlier `y` is ignored and the question stays.
+- A question is shown in full or not at all. When the window is too small for it, `burl` says what size it needs, and only Esc and Ctrl-C work.
 - While a question is open, every key belongs to it. Only Ctrl-C still quits.
 - Both refuse `/`, a mount point, a directory that holds a mount point, and a second way to the same directory. A refusal that needs no look at the disk comes without a question.
 - Both stop if the entry on the disk is no longer the one that the question showed.

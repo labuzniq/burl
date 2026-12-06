@@ -17,6 +17,7 @@ use crate::{
 };
 
 const REST: Duration = Duration::from_millis(150);
+const READ: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WalkId(pub u64);
@@ -38,6 +39,8 @@ pub enum Key {
 #[derive(Debug)]
 pub enum Input {
     Key(Key),
+    Paste(String),
+    Resized,
     Walk(WalkId, Report),
     Directories(PathBuf, io::Result<Vec<Entry>>),
     Removed(Result<(), Stopped>),
@@ -67,9 +70,19 @@ pub struct App {
 
 pub(crate) enum Removal {
     Idle,
-    AskingTrash(Located),
-    AskingErase { entry: Located, typed: String },
+    Asking(Question),
     Running(How, Located),
+}
+
+pub(crate) struct Question {
+    pub entry: Located,
+    pub answer: Answer,
+    on_screen_since: Option<SystemTime>,
+}
+
+pub(crate) enum Answer {
+    Yes,
+    Name(String),
 }
 
 enum Walks {
@@ -149,10 +162,12 @@ impl App {
         match input {
             Input::Key(key) => {
                 self.message = None;
-                if let Some(action) = self.action(key) {
+                if let Some(action) = self.action(key, now) {
                     self.perform(action, now, &mut effects);
                 }
             }
+            Input::Paste(text) => self.type_name(&text.replace(['\n', '\r'], "")),
+            Input::Resized => self.drawn(false, now),
             Input::Walk(id, report) => self.report(id, report, now, &mut effects),
             Input::Directories(path, listed) => {
                 if listed.is_err() {
@@ -171,8 +186,25 @@ impl App {
         effects
     }
 
-    /// How long until the cursor has rested and a tick starts the walk ahead.
-    pub fn rest_left(&self, now: SystemTime) -> Option<Duration> {
+    /// Says that a frame is on the screen now, and whether it shows the whole question.
+    ///
+    /// An answer counts only while the whole question is on the screen.
+    pub fn drawn(&mut self, whole_question: bool, now: SystemTime) {
+        if let Removal::Asking(question) = &mut self.removal {
+            let since = question.on_screen_since.filter(|since| *since <= now);
+            question.on_screen_since = whole_question.then_some(since.unwrap_or(now));
+        }
+    }
+
+    pub fn next_tick(&self, now: SystemTime) -> Option<Duration> {
+        let left = match &self.removal {
+            Removal::Asking(question) => question.left_to_read(now).filter(|left| !left.is_zero()),
+            Removal::Idle | Removal::Running(..) => None,
+        };
+        [self.rest_left(now), left].into_iter().flatten().min()
+    }
+
+    fn rest_left(&self, now: SystemTime) -> Option<Duration> {
         match self.walks {
             Walks::AheadResting { since } => {
                 let rested = now.duration_since(since).unwrap_or(REST);
@@ -182,8 +214,8 @@ impl App {
         }
     }
 
-    pub fn works(&self, key: Key) -> bool {
-        self.action(key)
+    pub fn works(&self, key: Key, now: SystemTime) -> bool {
+        self.action(key, now)
             .is_some_and(|action| !matches!(action, Action::Refuse(..)))
     }
 
@@ -230,7 +262,7 @@ impl App {
         }
     }
 
-    fn action(&self, key: Key) -> Option<Action> {
+    fn action(&self, key: Key, now: SystemTime) -> Option<Action> {
         match (key, &self.removal) {
             (Key::Interrupt, _) => Some(Action::Quit),
             (_, Removal::Idle) => match key {
@@ -239,18 +271,7 @@ impl App {
                 _ => self.pane_action(key),
             },
             (_, Removal::Running(..)) => self.pane_action(key),
-            (Key::Escape, _) => Some(Action::StopAsking),
-            (Key::Char('y'), Removal::AskingTrash(entry)) => {
-                Some(Action::Remove(How::Trash, entry.clone()))
-            }
-            (_, Removal::AskingTrash(_)) => None,
-            (Key::Char(char), Removal::AskingErase { .. }) => Some(Action::Type(char)),
-            (Key::Backspace, Removal::AskingErase { .. }) => Some(Action::Untype),
-            (Key::Enter, Removal::AskingErase { entry, typed }) => {
-                let matches = name_matches(typed, entry.path.file_name()?);
-                matches.then(|| Action::Remove(How::Erase, entry.clone()))
-            }
-            (_, Removal::AskingErase { .. }) => None,
+            (_, Removal::Asking(question)) => question.action(key, now),
         }
     }
 
@@ -332,19 +353,21 @@ impl App {
                     };
                 }
             }
-            Action::Ask(How::Trash, entry) => self.removal = Removal::AskingTrash(entry),
-            Action::Ask(How::Erase, entry) => {
-                let typed = String::new();
-                self.removal = Removal::AskingErase { entry, typed };
+            Action::Ask(how, entry) => {
+                let answer = match how {
+                    How::Trash => Answer::Yes,
+                    How::Erase => Answer::Name(String::new()),
+                };
+                self.removal = Removal::Asking(Question {
+                    entry,
+                    answer,
+                    on_screen_since: None,
+                });
             }
             Action::Refuse(path, refusal) => self.message = Some(refused(&path, &refusal)),
-            Action::Type(char) => {
-                if let Removal::AskingErase { typed, .. } = &mut self.removal {
-                    typed.push(char);
-                }
-            }
+            Action::Type(char) => self.type_name(char.encode_utf8(&mut [0; 4])),
             Action::Untype => {
-                if let Removal::AskingErase { typed, .. } = &mut self.removal {
+                if let Some(typed) = self.typed_name() {
                     let last = typed.grapheme_indices(true).next_back();
                     typed.truncate(last.map_or(0, |(start, _)| start));
                 }
@@ -441,6 +464,23 @@ impl App {
         }
     }
 
+    fn typed_name(&mut self) -> Option<&mut String> {
+        match &mut self.removal {
+            Removal::Asking(Question {
+                answer: Answer::Name(typed),
+                on_screen_since: Some(_),
+                ..
+            }) => Some(typed),
+            _ => None,
+        }
+    }
+
+    fn type_name(&mut self, text: &str) {
+        if let Some(typed) = self.typed_name() {
+            typed.push_str(text);
+        }
+    }
+
     fn reveal(&mut self, path: &Path, effects: &mut Vec<Effect>) {
         let lists = self.sidebar.reveal(path);
         effects.extend(lists.into_iter().map(Effect::ListDirectories));
@@ -513,6 +553,32 @@ impl App {
             self.sidebar.no_access(directory.path.clone());
         }
         self.walks = next;
+    }
+}
+
+impl Question {
+    fn left_to_read(&self, now: SystemTime) -> Option<Duration> {
+        let on_screen = now.duration_since(self.on_screen_since?);
+        Some(READ.saturating_sub(on_screen.unwrap_or_default()))
+    }
+
+    fn action(&self, key: Key, now: SystemTime) -> Option<Action> {
+        if key == Key::Escape {
+            return Some(Action::StopAsking);
+        }
+        let left = self.left_to_read(now)?;
+        match (key, &self.answer) {
+            (Key::Char('y'), Answer::Yes) => left
+                .is_zero()
+                .then(|| Action::Remove(How::Trash, self.entry.clone())),
+            (Key::Char(char), Answer::Name(_)) => Some(Action::Type(char)),
+            (Key::Backspace, Answer::Name(_)) => Some(Action::Untype),
+            (Key::Enter, Answer::Name(typed)) => {
+                let matches = name_matches(typed, self.entry.path.file_name()?);
+                matches.then(|| Action::Remove(How::Erase, self.entry.clone()))
+            }
+            _ => None,
+        }
     }
 }
 
