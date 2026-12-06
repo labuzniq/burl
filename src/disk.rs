@@ -11,15 +11,16 @@ use std::{
 };
 
 use libc::{
-    ATTR_BIT_MAP_COUNT, ATTR_CMN_DEVID, ATTR_CMN_FILEID, ATTR_CMN_NAME, ATTR_CMN_OBJTYPE,
-    ATTR_CMN_RETURNED_ATTRS, ATTR_CMNEXT_CLONEID, ATTR_CMNEXT_EXT_FLAGS, ATTR_DIR_MOUNTSTATUS,
-    ATTR_FILE_ALLOCSIZE, ATTR_FILE_LINKCOUNT, FSOPT_ATTR_CMN_EXTENDED,
+    ATTR_BIT_MAP_COUNT, ATTR_CMN_DEVID, ATTR_CMN_FILEID, ATTR_CMN_FLAGS, ATTR_CMN_NAME,
+    ATTR_CMN_OBJTYPE, ATTR_CMN_RETURNED_ATTRS, ATTR_CMNEXT_CLONEID, ATTR_CMNEXT_EXT_FLAGS,
+    ATTR_DIR_MOUNTSTATUS, ATTR_FILE_ALLOCSIZE, ATTR_FILE_LINKCOUNT, FSOPT_ATTR_CMN_EXTENDED,
 };
 
 use crate::model::FileId;
 
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
 const EF_MAY_SHARE_BLOCKS: u64 = 1;
+const SF_FIRMLINK: u32 = 0x0080_0000;
 const VDIR: u32 = 2;
 const BUFFER_BYTES: usize = 128 * 1024;
 
@@ -32,7 +33,7 @@ pub struct Found<'a> {
 #[derive(Clone, Copy)]
 pub enum What {
     File { bytes: u64, shared: Option<Storage> },
-    Dir { mounted: bool },
+    Dir { mounted: bool, firmlink: bool },
     Unreadable,
 }
 
@@ -95,6 +96,7 @@ fn fill(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
             | ATTR_CMN_NAME
             | ATTR_CMN_DEVID
             | ATTR_CMN_OBJTYPE
+            | ATTR_CMN_FLAGS
             | ATTR_CMN_FILEID,
         volattr: 0,
         dirattr: ATTR_DIR_MOUNTSTATUS,
@@ -130,20 +132,22 @@ fn parse(record: &[u8]) -> Found<'_> {
     };
     let device = fields.u32_if(common & ATTR_CMN_DEVID).unwrap_or(0) as i32;
     let object = fields.u32_if(common & ATTR_CMN_OBJTYPE);
+    let flags = fields.u32_if(common & ATTR_CMN_FLAGS).unwrap_or(0);
     let inode = fields.u64_if(common & ATTR_CMN_FILEID).unwrap_or(0);
     let mount_status = fields.u32_if(dir & ATTR_DIR_MOUNTSTATUS).unwrap_or(0);
     let links = fields.u32_if(file & ATTR_FILE_LINKCOUNT).unwrap_or(1);
     let bytes = fields.u64_if(file & ATTR_FILE_ALLOCSIZE);
     let clone = fields.u64_if(extended & ATTR_CMNEXT_CLONEID);
-    let flags = fields.u64_if(extended & ATTR_CMNEXT_EXT_FLAGS).unwrap_or(0);
+    let sharing = fields.u64_if(extended & ATTR_CMNEXT_EXT_FLAGS).unwrap_or(0);
 
     let what = match (object, bytes) {
         (Some(VDIR), _) => What::Dir {
             mounted: mount_status != 0,
+            firmlink: flags & SF_FIRMLINK != 0,
         },
         (Some(_), Some(bytes)) => What::File {
             bytes,
-            shared: (bytes > 0 && (links > 1 || flags & EF_MAY_SHARE_BLOCKS != 0)).then(|| {
+            shared: (bytes > 0 && (links > 1 || sharing & EF_MAY_SHARE_BLOCKS != 0)).then(|| {
                 Storage {
                     device,
                     id: clone.filter(|id| *id != 0).unwrap_or(inode),

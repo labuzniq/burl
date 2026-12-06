@@ -397,3 +397,23 @@ fn the_startup_disk_shows_second_ways_and_other_disks() {
         Kind::SameAs("/Users".into())
     );
 }
+
+#[test]
+fn an_entry_has_the_id_that_lstat_returns() {
+    for dir in ["/", "/usr", "/System/Volumes"].map(Path::new) {
+        let (send, reports) = mpsc::channel();
+        let walk = Walk::start(dir.into(), move |report| drop(send.send(report)));
+        let Report::Listed(rows) = next(&reports) else {
+            panic!("the first report was not the listing");
+        };
+        drop(walk);
+        let rows = rows.into_iter().map(|(entry, _)| entry);
+        let entries = rows.chain(listing::directories(dir).unwrap());
+        for entry in entries.filter(|entry| entry.kind != Kind::OtherDisk) {
+            let path = dir.join(&entry.name);
+            let on_disk = path.symlink_metadata().unwrap();
+            assert_eq!(entry.id.inode, on_disk.ino(), "{}", path.display());
+            assert_eq!(entry.id.device as u64, on_disk.dev(), "{}", path.display());
+        }
+    }
+}

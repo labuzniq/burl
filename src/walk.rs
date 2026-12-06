@@ -12,7 +12,8 @@ use std::{
 
 use crate::{
     disk::{Found, Reader, Storage, What},
-    model::{BigFile, Entry, Kind, Measure, Report, RowId, Size},
+    listing,
+    model::{BigFile, Kind, Measure, Report, RowId, Size},
     volumes::Volumes,
 };
 
@@ -73,12 +74,7 @@ fn measure(root: &Path, sink: &impl Fn(Report), stopped: Arc<AtomicBool>) {
             What::Dir { .. } => None,
             What::Unreadable => Some(Measure::NoAccess),
         };
-        let entry = Entry {
-            name: found.name.to_owned(),
-            id: found.id,
-            kind: kind.clone(),
-        };
-        rows.push((entry, measure));
+        rows.push((listing::entry(root, found, kind.clone()), measure));
     });
     if stopped.load(Relaxed) {
         return;
@@ -183,7 +179,7 @@ fn scan(
                 });
                 Kind::File
             }
-            What::Dir { mounted } => {
+            What::Dir { mounted, .. } => {
                 let path = dir.join(found.name);
                 let kind = volumes.kind(&path, mounted);
                 if kind == Kind::Dir {
