@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::model::{Entry, Kind};
+use crate::model::{Entry, Kind, Located};
 
 pub(crate) struct Sidebar {
     pub cursor: PathBuf,
@@ -69,16 +69,20 @@ impl Sidebar {
         }
     }
 
-    fn entry(&self, path: &Path) -> Option<&Entry> {
-        let name = path.file_name()?;
-        match self.open.get(path.parent()?)? {
+    fn entry(&self) -> Option<&Entry> {
+        let name = self.cursor.file_name()?;
+        match self.open.get(self.cursor.parent()?)? {
             Branch::Listed(entries) => entries.iter().find(|entry| entry.name == name),
             _ => None,
         }
     }
 
+    pub fn under_cursor(&self) -> Option<Located> {
+        Some(self.entry()?.inside(self.cursor.parent()?))
+    }
+
     pub fn directory(&self) -> &Path {
-        match self.entry(&self.cursor).map(|entry| &entry.kind) {
+        match self.entry().map(|entry| &entry.kind) {
             Some(Kind::SameAs(path)) => path,
             _ => &self.cursor,
         }

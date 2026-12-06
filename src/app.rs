@@ -6,9 +6,10 @@ use std::{
 };
 
 use crate::{
-    directory::{Directory, Rows, Shown},
+    directory::{BigRow, Directory, Rows, Shown},
     memory::Memory,
-    model::{Entry, Kind, Report},
+    model::{Entry, Kind, Located, Report},
+    notes,
     sidebar::Sidebar,
 };
 
@@ -50,6 +51,7 @@ pub struct App {
     pub(crate) memory: Memory,
     pub(crate) sidebar: Sidebar,
     pub(crate) selected: Option<Selected>,
+    home: PathBuf,
     walks: Walks,
     last_walk: WalkId,
 }
@@ -106,11 +108,12 @@ enum Action {
 }
 
 impl App {
-    pub fn new(memory: Memory, now: SystemTime) -> (App, Vec<Effect>) {
+    pub fn new(memory: Memory, home: PathBuf, now: SystemTime) -> (App, Vec<Effect>) {
         let app = App {
             memory,
             sidebar: Sidebar::new(),
             selected: None,
+            home,
             walks: Walks::AheadResting { since: now },
             last_walk: WalkId(0),
         };
@@ -167,6 +170,21 @@ impl App {
 
     pub(crate) fn measuring_selected(&self) -> bool {
         matches!(self.walks, Walks::SelectedRunning { .. })
+    }
+
+    pub(crate) fn note(&self) -> Option<&'static str> {
+        let entry = self.under_cursor()?;
+        match entry.kind {
+            Kind::File => None,
+            _ => notes::note(&entry.path, &self.home),
+        }
+    }
+
+    fn under_cursor(&self) -> Option<Located> {
+        match &self.selected {
+            Some(selected) if selected.has_keys => selected.under_cursor(),
+            _ => self.sidebar.under_cursor(),
+        }
     }
 
     fn action(&self, key: Key) -> Option<Action> {
@@ -357,14 +375,12 @@ impl Selected {
                 let next = self.cursor()? + 1;
                 (next < self.len()).then_some(Action::PointInMain(next))
             }
-            Key::Right | Key::Char(' ') if self.view == View::Inside => {
-                let row = self.directory.rows.as_ref()?.get(self.cursor()?)?;
-                match &row.entry.kind {
+            Key::Right | Key::Char(' ') => {
+                let entry = self.under_cursor()?;
+                match entry.kind {
                     Kind::File => None,
-                    Kind::SameAs(path) => Some(Action::Select(path.clone())),
-                    Kind::Dir | Kind::OtherDisk => {
-                        Some(Action::Select(self.directory.path.join(&row.entry.name)))
-                    }
+                    Kind::SameAs(path) => Some(Action::Select(path)),
+                    Kind::Dir | Kind::OtherDisk => Some(Action::Select(entry.path)),
                 }
             }
             Key::Left => {
@@ -373,6 +389,24 @@ impl Selected {
                 Some(Action::GoOutTo(parent.to_owned(), left.to_owned()))
             }
             _ => None,
+        }
+    }
+
+    fn under_cursor(&self) -> Option<Located> {
+        let cursor = self.cursor()?;
+        match self.view {
+            View::Inside => {
+                let row = self.directory.rows.as_ref()?.get(cursor)?;
+                Some(row.entry.inside(&self.directory.path))
+            }
+            View::Biggest => {
+                let BigRow { file, .. } = self.directory.biggest.get(cursor)?;
+                Some(Located {
+                    path: file.path.clone(),
+                    id: file.id,
+                    kind: Kind::File,
+                })
+            }
         }
     }
 

@@ -24,7 +24,7 @@ struct Burl {
 impl Burl {
     fn with_memory(memory: Memory) -> Burl {
         let now = start();
-        let (app, effects) = App::new(memory, now);
+        let (app, effects) = App::new(memory, "/Users/ann".into(), now);
         assert_eq!(effects, [list("/")]);
         let walk = WalkId(0);
         let mut burl = Burl { app, now, walk };
@@ -999,4 +999,32 @@ fn a_small_window_works_and_a_smaller_one_says_so() {
         let text = lines(&burl.buffer(width, height)).join("");
         assert!(width < 20 || text.contains("window is too"), "{text}");
     }
+}
+
+#[test]
+fn a_note_on_a_well_known_folder_follows_the_cursor_in_both_panes() {
+    let note = "Packages that JavaScript code uses. In a project, installing its dependencies brings them back.";
+    let mut burl = Burl::in_main("/Users/ann", vec![dir("node_modules"), dir("src")]);
+    assert!(burl.has(note));
+    burl.press(Key::Down);
+    assert!(!burl.has("Packages"));
+    burl.press(Key::Up);
+    burl.press(Key::Tab);
+    assert!(!burl.has("Packages"));
+    burl.press(Key::Right);
+    burl.listed("/Users/ann", &["node_modules"]);
+    assert!(burl.has(note));
+
+    let small = lines(&burl.buffer(60, 15)).join(" ");
+    let words: Vec<&str> = small.split_whitespace().collect();
+    assert!(words.join(" ").contains(note), "{small}");
+}
+
+#[test]
+fn a_file_with_the_name_of_a_well_known_folder_has_no_note() {
+    let mut burl = Burl::in_main("/Users/ann", vec![file("node_modules", 5)]);
+    assert!(!burl.has("Packages"));
+    burl.report(biggest(&[("/Users/ann/node_modules", 5)], counting(5)));
+    burl.press(Key::Char('b'));
+    assert!(!burl.has("Packages"));
 }

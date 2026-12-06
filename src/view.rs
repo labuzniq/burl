@@ -49,9 +49,10 @@ pub fn draw(frame: &mut Frame, app: &App, now: SystemTime) {
         return text.render(area, buffer);
     }
     let footer_height = key_lines(area.width, |_| true).len() as u16;
-    let [panes, _, footer] = Layout::vertical([
+    let notice = wrap(app.note().unwrap_or_default(), area.width - 2);
+    let [panes, notice_area, footer] = Layout::vertical([
         Constraint::Fill(1),
-        Constraint::Length(1),
+        Constraint::Length(notice.len() as u16),
         Constraint::Length(footer_height),
     ])
     .areas(area);
@@ -69,6 +70,9 @@ pub fn draw(frame: &mut Frame, app: &App, now: SystemTime) {
     match &app.selected {
         Some(selected) => draw_main(buffer, main, app, selected, now),
         None => message(buffer, main, "Press Space to show what is in a directory."),
+    }
+    for (line, row) in notice.iter().zip(notice_area.rows()) {
+        buffer.set_stringn(row.x + 1, row.y, line, row.width.into(), Style::new());
     }
     let keys = key_lines(area.width, |keys| keys.iter().any(|key| app.works(*key)));
     Paragraph::new(keys).render(footer, buffer);
@@ -413,6 +417,33 @@ fn shorten(text: &str, width: usize) -> String {
     let tail = fitting(&mut graphemes.iter().rev(), room - room / 2);
     let tail = &graphemes[graphemes.len() - tail..];
     format!("{}…{}", graphemes[..head].concat(), tail.concat())
+}
+
+fn wrap(text: &str, width: u16) -> Vec<String> {
+    let width = width.into();
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split(' ') {
+        match lines.last_mut() {
+            Some(line) if line.width() + 1 + word.width() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.extend(cut(word, width)),
+        }
+    }
+    lines
+}
+
+fn cut(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for grapheme in text.graphemes(true) {
+        if lines[lines.len() - 1].width() + grapheme.width() > width {
+            lines.push(String::new());
+        }
+        let last = lines.len() - 1;
+        lines[last].push_str(grapheme);
+    }
+    lines
 }
 
 fn fill(text: &str, width: usize) -> String {

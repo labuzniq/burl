@@ -98,6 +98,7 @@ Units are decimal, as in Finder. A mark never depends on color alone.
 ## Notes
 
 When the cursor is on a well-known folder, the line above the footer says what it is and what brings it back.
+A note that is wider than the window takes more lines; it is never shortened.
 If nothing brings it back, the note says so.
 
 ## Trash and erase

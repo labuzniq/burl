@@ -1,5 +1,5 @@
 use std::{
-    io, iter,
+    env, io, iter,
     mem::ManuallyDrop,
     panic,
     path::PathBuf,
@@ -104,7 +104,8 @@ fn run_app(
 ) -> io::Result<()> {
     let file = Memory::file();
     let memory = file.as_deref().map(Memory::load).unwrap_or_default();
-    let (mut app, effects) = App::new(memory, SystemTime::now());
+    let home = env::var_os("HOME").unwrap_or_default().into();
+    let (mut app, effects) = App::new(memory, home, SystemTime::now());
     let mut hands = Hands {
         sender,
         file,
