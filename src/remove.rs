@@ -7,10 +7,12 @@ use std::{
         unix::ffi::OsStringExt,
     },
     path::{self, Path, PathBuf},
+    sync::LazyLock,
     vec,
 };
 
 use objc2_foundation::{NSFileManager, NSURL};
+use regex::{Captures, Regex};
 use rustix::{
     fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, openat, statat, unlinkat},
     io::Errno,
@@ -182,30 +184,40 @@ pub fn erase(target: Target) -> Result<(), Failure> {
 /// Says whether the person typed the name of the entry.
 ///
 /// Both are compared as [`shown_name`] gives them, so what is on the screen can be typed and the
-/// real name can be pasted. Composed and decomposed letters are equal.
+/// real name can be pasted. Composed and decomposed letters are equal, and so is an emoji with and
+/// without the character that asks for its colors.
 pub fn name_matches(typed: &str, name: &OsStr) -> bool {
-    !typed.is_empty() && shown_name(typed.as_ref()).nfc().eq(shown_name(name).nfc())
+    let [typed, name] =
+        [typed.as_ref(), name].map(|name| shown_name(name).replace(['\u{fe0e}', '\u{fe0f}'], ""));
+    !typed.is_empty() && typed.nfc().eq(name.nfc())
 }
 
 /// The name in a form that a terminal can show and a person can type.
 ///
-/// Each character that is invisible or changes the direction of the text becomes `?`, and so does
-/// each byte sequence that is not UTF-8. Each kind of space becomes a plain one.
+/// Each character that is invisible or changes the direction of the text becomes `?`, unless it is
+/// part of an emoji, and so does each byte sequence that is not UTF-8. Each kind of space becomes a
+/// plain one.
 pub fn shown_name(name: &OsStr) -> String {
+    static EMOJI_OR_INVISIBLE: LazyLock<Regex> = LazyLock::new(|| {
+        let one = r"\p{Extended_Pictographic}\p{Emoji_Modifier}?[\u{fe0e}\u{fe0f}]?";
+        let emoji = format!(r"{one}(?:\u{{200d}}{one})*|[0-9#*]\u{{fe0f}}\u{{20e3}}");
+        Regex::new(&format!(
+            r"(?<emoji>{emoji})|\p{{Default_Ignorable_Code_Point}}"
+        ))
+        .unwrap()
+    });
+    let name = name.to_string_lossy();
+    let name = EMOJI_OR_INVISIBLE.replace_all(&name, |found: &Captures| {
+        let emoji = found.name("emoji");
+        emoji.map_or("?", |emoji| emoji.as_str()).to_owned()
+    });
     let shown = |c: char| match c {
-        char::REPLACEMENT_CHARACTER
-        | '\u{61c}'
-        | '\u{200b}'
-        | '\u{200e}'
-        | '\u{200f}'
-        | '\u{2028}'..='\u{202e}'
-        | '\u{2060}'..='\u{2069}'
-        | '\u{feff}' => '?',
+        char::REPLACEMENT_CHARACTER => '?',
         c if c.is_control() => '?',
         c if c.is_whitespace() => ' ',
         c => c,
     };
-    name.to_string_lossy().chars().map(shown).collect()
+    name.chars().map(shown).collect()
 }
 
 struct Eraser {

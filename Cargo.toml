@@ -10,6 +10,7 @@ publish = false
 libc = "0.2"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
+regex = { version = "1.13.2", default-features = false, features = ["std", "unicode-bool"] }
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 signal-hook = "0.3"

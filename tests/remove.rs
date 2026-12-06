@@ -389,6 +389,57 @@ fn a_name_with_invisible_characters_can_be_typed_and_pasted() {
 }
 
 #[test]
+fn every_character_that_cannot_be_seen_is_a_question_mark() {
+    for invisible in [
+        '\u{ad}',
+        '\u{34f}',
+        '\u{115f}',
+        '\u{180e}',
+        '\u{200b}',
+        '\u{200c}',
+        '\u{200d}',
+        '\u{2060}',
+        '\u{3164}',
+        '\u{fe00}',
+        '\u{fe0f}',
+        '\u{feff}',
+        '\u{e0020}',
+        '\u{e0100}',
+    ] {
+        let name = format!("a{invisible}1{invisible}");
+        assert_eq!(shown_name(name.as_ref()), "a?1?", "{invisible:?}");
+        assert!(name_matches("a?1?", name.as_ref()));
+        assert!(name_matches(&name, name.as_ref()));
+        assert!(!name_matches("a1", name.as_ref()));
+    }
+}
+
+#[test]
+fn an_emoji_is_shown_whole() {
+    for emoji in [
+        "\u{2764}\u{fe0f}",
+        "\u{260e}\u{fe0e}",
+        "1\u{fe0f}\u{20e3}",
+        "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}",
+        "\u{1f469}\u{1f3fd}\u{200d}\u{2695}\u{fe0f}",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+    ] {
+        let name = format!("x{emoji}y");
+        assert_eq!(shown_name(name.as_ref()), name);
+        assert!(name_matches(&name, name.as_ref()));
+    }
+    for (name, shown) in [
+        ("\u{1f600}\u{200d}", "\u{1f600}?"),
+        ("\u{2764}\u{fe0f}\u{fe0f}", "\u{2764}\u{fe0f}?"),
+    ] {
+        assert_eq!(shown_name(name.as_ref()), shown);
+        assert!(name_matches(shown, name.as_ref()));
+    }
+    assert!(name_matches("\u{2764}", "\u{2764}\u{fe0f}".as_ref()));
+    assert!(name_matches("\u{2764}\u{fe0f}", "\u{2764}".as_ref()));
+}
+
+#[test]
 fn a_directory_that_is_only_in_icloud_is_told_in_plain_words() {
     let cause = Cause::Io(Error::from_raw_os_error(libc::EDEADLK));
     let words = "its content is only in iCloud, and burl does not download it";

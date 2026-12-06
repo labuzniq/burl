@@ -106,7 +106,8 @@ If nothing brings it back, the note says so.
 - Both act on the one entry under the main window's cursor, also in the biggest-files view. In the sidebar they act on the directory under the cursor.
 - Both questions show the full path, on as many lines as it needs, and the size, with its marks.
 - `t` goes ahead only on `y`. `e` goes ahead only on Enter after the person typed the entry's name. Esc stops either one.
-- A name is shown in a form that can be typed: a character that cannot be seen is `?`, and every kind of space is a plain one.
+- A name is shown in a form that can be typed: a character that cannot be seen is `?`, unless it is part of an emoji, and every kind of space is a plain one.
+- The real name can also be pasted.
 - While a question is open, every key belongs to it. Only Ctrl-C still quits.
 - Both refuse `/`, a mount point, a directory that holds a mount point, and a second way to the same directory. A refusal that needs no look at the disk comes without a question.
 - Both stop if the entry on the disk is no longer the one that the question showed.
