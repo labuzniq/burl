@@ -75,6 +75,23 @@ pub struct Entry {
     pub kind: Kind,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Located {
+    pub path: PathBuf,
+    pub id: FileId,
+    pub kind: Kind,
+}
+
+impl Entry {
+    pub fn inside(&self, dir: &Path) -> Located {
+        Located {
+            path: dir.join(&self.name),
+            id: self.id,
+            kind: self.kind.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RowId(pub u32);
 

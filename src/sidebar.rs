@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::model::{Entry, Kind};
+use crate::model::{Entry, Kind, Located};
 
 pub(crate) struct Sidebar {
     pub cursor: PathBuf,
@@ -69,16 +69,20 @@ impl Sidebar {
         }
     }
 
-    fn entry(&self, path: &Path) -> Option<&Entry> {
-        let name = path.file_name()?;
-        match self.open.get(path.parent()?)? {
+    fn entry(&self) -> Option<&Entry> {
+        let name = self.cursor.file_name()?;
+        match self.open.get(self.cursor.parent()?)? {
             Branch::Listed(entries) => entries.iter().find(|entry| entry.name == name),
             _ => None,
         }
     }
 
+    pub fn under_cursor(&self) -> Option<Located> {
+        Some(self.entry()?.inside(self.cursor.parent()?))
+    }
+
     pub fn directory(&self) -> &Path {
-        match self.entry(&self.cursor).map(|entry| &entry.kind) {
+        match self.entry().map(|entry| &entry.kind) {
             Some(Kind::SameAs(path)) => path,
             _ => &self.cursor,
         }
@@ -144,6 +148,33 @@ impl Sidebar {
             below = above;
         }
         lists
+    }
+
+    pub fn remove(&mut self, path: &Path) -> Option<PathBuf> {
+        let (above, name) = (path.parent()?, path.file_name()?);
+        self.open.retain(|open, _| !open.starts_with(path));
+        let branch = self.open.get_mut(above);
+        let old_listing_is_on_the_way =
+            matches!(branch, Some(Branch::Entering | Branch::Revealing(_)));
+        let mut nearest = above.to_owned();
+        match branch {
+            Some(Branch::Listed(entries)) => {
+                let place = entries.iter().position(|entry| entry.name == name);
+                let place = place.unwrap_or(entries.len());
+                entries.retain(|entry| entry.name != name);
+                if let Some(entry) = entries.get(place).or(entries.last()) {
+                    nearest.push(&entry.name);
+                }
+            }
+            Some(Branch::Revealing(shown) | Branch::NoAccess(shown)) => {
+                shown.take_if(|shown| shown == name);
+            }
+            Some(Branch::Entering) | None => {}
+        }
+        if self.cursor.starts_with(path) {
+            self.cursor = nearest;
+        }
+        old_listing_is_on_the_way.then(|| above.to_owned())
     }
 
     pub fn no_access(&mut self, path: PathBuf) {
