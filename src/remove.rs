@@ -1,0 +1,284 @@
+use std::{
+    error,
+    ffi::OsStr,
+    fmt, io,
+    os::{
+        fd::{AsFd, BorrowedFd},
+        unix::ffi::OsStrExt,
+    },
+    path::{self, Path, PathBuf},
+};
+
+use objc2_foundation::{NSFileManager, NSURL};
+use rustix::{
+    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, openat, statat, unlinkat},
+    io::Errno,
+};
+use unicode_normalization::UnicodeNormalization;
+
+use crate::model::{FileId, Kind};
+
+/// One entry that may be removed. [`Target::new`] is the only way to make one.
+#[derive(Debug)]
+pub struct Target {
+    path: PathBuf,
+    id: FileId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Root,
+    MountPoint,
+    HoldsMountPoint(PathBuf),
+    OtherDisk,
+    SameAs(PathBuf),
+}
+
+#[derive(Debug)]
+pub struct Failure {
+    /// The entry that could not be removed: the target or something below it.
+    pub path: PathBuf,
+    pub cause: Cause,
+    pub partly_gone: bool,
+}
+
+#[derive(Debug)]
+pub enum Cause {
+    Replaced,
+    OtherVolume,
+    Io(io::Error),
+    TrashRefused(String),
+}
+
+impl Target {
+    /// Checks the entry at `path`, which the question showed with `id` and `kind`.
+    ///
+    /// Entries are compared by their identity on the disk, so another spelling of a path hides nothing.
+    /// This reads the disk and can wait for a volume that does not answer.
+    pub fn new(
+        path: &Path,
+        id: FileId,
+        kind: &Kind,
+        mount_points: &[PathBuf],
+    ) -> Result<Self, Refusal> {
+        match kind {
+            Kind::OtherDisk => return Err(Refusal::OtherDisk),
+            Kind::SameAs(first) => return Err(Refusal::SameAs(first.clone())),
+            Kind::File | Kind::Dir => {}
+        }
+        let path = resolve_parent(path);
+        let ids = [Some(id), FileId::at(&path).ok()];
+        let is_target = |other: &Path| FileId::at(other).is_ok_and(|id| ids.contains(&Some(id)));
+        if is_target(Path::new("/")) {
+            return Err(Refusal::Root);
+        }
+        let mount_points: Vec<_> = mount_points
+            .iter()
+            .map(|mount| mount.canonicalize().unwrap_or_else(|_| mount.clone()))
+            .collect();
+        if mount_points.iter().any(|mount| is_target(mount)) {
+            return Err(Refusal::MountPoint);
+        }
+        match mount_points
+            .into_iter()
+            .find(|mount| mount.ancestors().skip(1).any(is_target))
+        {
+            Some(mount) => Err(Refusal::HoldsMountPoint(mount)),
+            None => Ok(Self { path, id }),
+        }
+    }
+
+    fn stat(&self) -> Result<Stat, Failure> {
+        match FileId::at(&self.path) {
+            Ok(id) if id == self.id => statat(CWD, &self.path, AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|error| self.untouched(error.into())),
+            Ok(_) => Err(self.untouched(Cause::Replaced)),
+            Err(error) => Err(self.untouched(Cause::Io(error))),
+        }
+    }
+
+    fn untouched(&self, cause: Cause) -> Failure {
+        Failure {
+            path: self.path.clone(),
+            cause,
+            partly_gone: false,
+        }
+    }
+}
+
+/// Moves the entry to the Trash and returns its path there, if macOS tells it.
+///
+/// A symbolic link is moved itself, never what it points to.
+pub fn trash(target: Target) -> Result<Option<PathBuf>, Failure> {
+    let url =
+        NSURL::from_file_path(&target.path).ok_or_else(|| target.untouched(Errno::INVAL.into()))?;
+    let mut trashed = None;
+    target.stat()?;
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url, Some(&mut trashed))
+        .map_err(|error| {
+            target.untouched(Cause::TrashRefused(
+                error.localizedDescription().to_string(),
+            ))
+        })?;
+    Ok(trashed.and_then(|url| url.to_file_path()))
+}
+
+/// Deletes the entry and everything below it for good, and stops at the first failure.
+///
+/// A symbolic link is deleted itself, never what it points to. Other volumes are left alone.
+pub fn erase(target: Target) -> Result<(), Failure> {
+    let stat = target.stat()?;
+    let mut eraser = Eraser {
+        device: stat.st_dev,
+        erased_any: false,
+    };
+    eraser
+        .erase(CWD, &target.path, &target.path, &stat)
+        .map_err(|(path, cause)| Failure {
+            path,
+            cause,
+            partly_gone: eraser.erased_any,
+        })
+}
+
+/// Says whether the person typed the name of the entry.
+///
+/// `typed` is compared with [`shown_name`], and composed and decomposed letters are equal.
+pub fn name_matches(typed: &str, name: &OsStr) -> bool {
+    !typed.is_empty() && typed.nfc().eq(shown_name(name).nfc())
+}
+
+/// The name in a form that a terminal can show and a person can type.
+///
+/// Each control character and each byte sequence that is not UTF-8 becomes `?`.
+pub fn shown_name(name: &OsStr) -> String {
+    name.to_string_lossy().replace(
+        |c: char| c.is_control() || c == char::REPLACEMENT_CHARACTER,
+        "?",
+    )
+}
+
+struct Eraser {
+    device: i32,
+    erased_any: bool,
+}
+
+impl Eraser {
+    fn erase(
+        &mut self,
+        parent: BorrowedFd,
+        name: &Path,
+        path: &Path,
+        stat: &Stat,
+    ) -> Result<(), (PathBuf, Cause)> {
+        let failed = |cause| (path.to_owned(), cause);
+        if stat.st_dev != self.device {
+            return Err(failed(Cause::OtherVolume));
+        }
+        let mut flags = AtFlags::empty();
+        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+            self.empty(parent, name, path, stat)?;
+            flags = AtFlags::REMOVEDIR;
+        }
+        unlinkat(parent, name, flags).map_err(|error| failed(error.into()))?;
+        self.erased_any = true;
+        Ok(())
+    }
+
+    fn empty(
+        &mut self,
+        parent: BorrowedFd,
+        name: &Path,
+        path: &Path,
+        stat: &Stat,
+    ) -> Result<(), (PathBuf, Cause)> {
+        let failed = |error: Errno| (path.to_owned(), error.into());
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let dir = openat(parent, name, flags, Mode::empty()).map_err(failed)?;
+        if identity(&fstat(&dir).map_err(failed)?) != identity(stat) {
+            return Err((path.to_owned(), Cause::Replaced));
+        }
+        let entries: Vec<_> = Dir::read_from(&dir)
+            .and_then(Iterator::collect::<Result<_, _>>)
+            .map_err(failed)?;
+        for entry in entries {
+            let name = Path::new(OsStr::from_bytes(entry.file_name().to_bytes()));
+            if name == Path::new(".") || name == Path::new("..") {
+                continue;
+            }
+            let path = path.join(name);
+            let erased = match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => self.erase(dir.as_fd(), name, &path, &stat),
+                Err(error) => Err((path, error.into())),
+            };
+            match erased {
+                Err((_, Cause::Io(error))) if error.kind() == io::ErrorKind::NotFound => {}
+                erased => erased?,
+            }
+        }
+        Ok(())
+    }
+}
+
+fn resolve_parent(path: &Path) -> PathBuf {
+    let path = path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => parent.canonicalize().map(|parent| parent.join(name)),
+        _ => path.canonicalize(),
+    }
+    .unwrap_or(path)
+}
+
+fn identity(stat: &Stat) -> (i32, u64) {
+    (stat.st_dev, stat.st_ino)
+}
+
+impl From<Errno> for Cause {
+    fn from(error: Errno) -> Self {
+        Self::Io(error.into())
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Root => f.write_str("this is the root of the disk"),
+            Self::MountPoint => f.write_str("a volume is mounted here"),
+            Self::HoldsMountPoint(mount) => {
+                let mount = shown_name(mount.as_os_str());
+                write!(f, "a volume is mounted inside it, at {mount}")
+            }
+            Self::OtherDisk => f.write_str("this is another disk"),
+            Self::SameAs(first) => {
+                let first = shown_name(first.as_os_str());
+                write!(f, "this is a second way to {first}")
+            }
+        }
+    }
+}
+
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Replaced => f.write_str("something else is now at this path"),
+            Self::OtherVolume => f.write_str("another volume is mounted here"),
+            Self::Io(error) => write!(f, "{error}"),
+            Self::TrashRefused(message) => f.write_str(&shown_name(message.as_ref())),
+        }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let path = shown_name(self.path.as_os_str());
+        write!(f, "cannot remove {path}: {}", self.cause)?;
+        if self.partly_gone {
+            f.write_str("; part of the directory is already gone")?;
+        }
+        Ok(())
+    }
+}
+
+impl error::Error for Refusal {}
+impl error::Error for Failure {}
