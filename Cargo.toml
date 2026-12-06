@@ -8,7 +8,10 @@ publish = false
 
 [dependencies]
 libc = "0.2"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
 serde = { version = "1", features = ["derive"] }
+unicode-segmentation = "1.13.3"
+unicode-width = "0.2.3"
 
 [profile.release]
 lto = "thin"

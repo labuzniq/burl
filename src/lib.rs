@@ -1,7 +1,11 @@
 pub mod access;
+pub mod app;
+mod directory;
 mod disk;
 pub mod listing;
 pub mod memory;
 pub mod model;
+mod sidebar;
+pub mod view;
 pub mod volumes;
 pub mod walk;
