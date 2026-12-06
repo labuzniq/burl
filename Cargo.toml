@@ -1,0 +1,15 @@
+[package]
+name = "burl"
+version = "0.1.0"
+edition = "2024"
+description = "See how big every folder on your Mac is, in one spot"
+repository = "https://github.com/labuzniq/burl"
+publish = false
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

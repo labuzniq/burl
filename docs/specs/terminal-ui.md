@@ -1,0 +1,114 @@
+# Terminal interface
+
+This spec fills in what `VISION.md` leaves open for the interface: the keys, the marks, and the rules that keep a size true.
+`burl --json` and `burl trash` are not part of it.
+
+## Words
+
+- **Cursor**: the highlighted row of a pane. Each pane has one.
+- **Selected directory**: the directory that the main window shows. Nothing is selected until the person presses Space.
+- **Walk**: one measurement of one directory and everything below it.
+- **Remembered size**: a size from a walk that has ended, in this run or an earlier one.
+
+## Start
+
+1. `burl` checks Full Disk Access. Without it, `burl` prints the steps to grant it, names the terminal app, and exits with status 1.
+2. The sidebar shows `/` with the directories directly inside it. The cursor is on `/`.
+3. The main window says that Space shows what is in a directory.
+
+## Keys
+
+A key does the same thing in both panes.
+
+| Key | What it does |
+| --- | --- |
+| Up, Down | Move the cursor one row. |
+| Space | Select the directory under the cursor and measure it. On the selected directory, measure it again. |
+| Right | Go into the directory under the cursor. The cursor lands on its first row. |
+| Left | Go out to the parent. The cursor lands on the directory that was left. |
+| Tab | Move to the other pane. |
+| `b` | Switch between what is in the selected directory and the biggest files below it. |
+| `a` | Ask for the administrator password and measure the selected directory with it. |
+| `t` | Move the entry under the cursor to the Trash, after one question. |
+| `e` | Erase the entry under the cursor for good, after the person types its name. |
+| `q`, Ctrl-C | Quit. |
+
+In the main window, going in or out selects the directory, because the main window shows only the selected one.
+In the sidebar, going in or out moves only the cursor.
+Space and Right do nothing on a file.
+When the main window selects a directory, the sidebar opens the way to it and puts its cursor there.
+The footer lists only the keys that work at that moment.
+
+## Sidebar
+
+- It takes 25 percent of the width.
+- It lists directories by name, hidden ones too, and never re-sorts while the cursor is in it.
+- Going into a directory shows its directories below it. Going out hides them.
+- A directory with a remembered size shows the size.
+- A directory is listed away from the key loop, so a slow one never blocks the keys.
+
+## Main window
+
+- One row for each entry directly inside the selected directory, largest first.
+- Rows appear as soon as the directory is listed. File sizes are final at once. Directory sizes grow while the walk runs.
+- The cursor stays on the same entry when rows re-sort. Until the person moves it, it stays on the first row.
+- The header shows the path and the total.
+- The biggest-files view shows up to 200 files with their paths relative to the selected directory, and grows with the walk.
+
+## Walks
+
+- A walk of the cursor's directory starts when the sidebar cursor has rested for 150 ms, and stops when the cursor moves on.
+- Space on that directory keeps the walk that is already running.
+- A walk that measures ahead waits until the walk of the selected directory has ended.
+- Selecting another directory stops the walk of the one before.
+- A walk shares its threads evenly between the rows, so a large directory never holds back the small ones beside it.
+
+## Marks
+
+| Size | Looks like |
+| --- | --- |
+| Final | `41.2 GB` |
+| Unfinished | `12.3 GB…`, dim |
+| Remembered for more than one minute | `41.2 GB  3d`, dim, with its age |
+| Incomplete | `41.2 GB+`, and the header says how many directories could not be read |
+| Cannot be read | `no access` |
+| On another disk | `other disk`, not part of the total |
+| A second way to the same directory | `same as /Users`, not part of the total |
+
+A remembered size stays on the screen until the walk has a final one for that row.
+Units are decimal, as in Finder. A mark never depends on color alone.
+
+## What a size counts
+
+- The space a file takes on the disk, with all its forks.
+- A file with several hard links, or several APFS clones, counts once in each total. Two rows that share a file both count it, so rows can add up to more than the total.
+- A file or directory whose content is only in iCloud takes no space. `burl` never causes a download.
+- A symbolic link is never followed.
+- A volume counts once. The volumes of the startup disk are part of `/`. `docs/adr/0001-count-shared-storage-once.md` has the reasons.
+
+## Memory
+
+- Directories of 1 MB or more are remembered in `~/Library/Caches/burl`, readable only by the person.
+- A damaged or missing file means that nothing is remembered. It is never an error.
+
+## Notes
+
+When the cursor is on a well-known folder, the line above the footer says what it is and what brings it back.
+If nothing brings it back, the note says so.
+
+## Trash and erase
+
+- Both act on the one entry under the main window's cursor. In the sidebar they act on the directory under the cursor.
+- Both questions show the full path and the size, with its marks.
+- `t` goes ahead only on `y`. `e` goes ahead only when the typed name is the entry's name. Esc stops either one.
+- Both refuse `/`, a mount point, a directory that holds a mount point, and a second way to the same directory.
+- Both stop if the entry on the disk is no longer the one that the question showed.
+- Both run away from the key loop, always with the person's own rights.
+- Afterwards the entry is gone from both panes, `burl` forgets the sizes of the directories above it, and the selected directory is measured again.
+- A failure says what failed. A partly erased directory is measured again.
+
+## Administrator rights
+
+- `a` leaves the interface for the password question of `sudo`, then returns.
+- `sudo` starts a second `burl` that only measures. It sends sizes back and ends when the walk ends, when the walk is stopped, or when `burl` quits.
+- A directory that still cannot be read keeps its mark.
