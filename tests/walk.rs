@@ -452,6 +452,30 @@ impl Drop for Mounted<'_> {
 }
 
 #[test]
+fn a_file_on_fat32_has_its_size_and_the_id_that_lstat_returns() {
+    let tree = Tree::new();
+    let (image, card) = (tree.path("card.dmg"), tree.dir("card"));
+    hdiutil(
+        "create -size 40m -layout NONE -fs",
+        &["MS-DOS FAT32".as_ref(), &image],
+    );
+    let _mounted = Mounted::new(&image, &card);
+    let film = tree.file("card/d/film", 2 * MB);
+    let small = tree.file("card/d/sub/small", 10);
+    File::create(tree.path("card/d/empty")).unwrap();
+
+    let outcome = Outcome::of(&tree.path("card/d"));
+
+    assert_eq!(outcome.row("film"), complete(film));
+    assert_eq!(outcome.row("empty"), complete(0));
+    assert!(matches!(outcome.row("sub"), Measure::Final(size) if size.bytes >= small));
+    for (entry, _) in &outcome.entries {
+        let on_disk = FileId::at(&tree.path("card/d").join(&entry.name)).unwrap();
+        assert_eq!(entry.id, on_disk, "{:?}", entry.name);
+    }
+}
+
+#[test]
 fn an_exact_copy_of_a_disk_at_the_same_path_has_other_ids() {
     let tree = Tree::new();
     let [one, two] = ["one.dmg", "two.dmg"].map(|image| tree.path(image));

@@ -1,10 +1,13 @@
 use std::{
     ffi::OsStr,
-    fs::{File, OpenOptions},
+    fs::{File, Metadata, OpenOptions},
     io,
     os::{
         fd::AsRawFd,
-        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        },
     },
     path::Path,
     sync::Once,
@@ -95,8 +98,15 @@ impl Reader {
             for _ in 0..count {
                 let length = u32::from_ne_bytes(*rest.first_chunk().unwrap()) as usize;
                 let (record, next) = rest.split_at(length);
-                let (mut found, device) = parse(&record[4..]);
+                let Parsed {
+                    mut found,
+                    device,
+                    in_full,
+                } = parse(&record[4..]);
                 found.id.volume = volume_number(&mut self.volumes, device);
+                if !in_full && let Ok(metadata) = path.join(found.name).symlink_metadata() {
+                    found.take_from(&metadata);
+                }
                 if let What::Dir(child) = &mut found.what
                     && child.grafted
                 {
@@ -117,6 +127,22 @@ fn volume_number(known: &mut Vec<(i32, u64)>, device: i32) -> u64 {
     let number = volumes::lasting_number(device);
     known.push((device, number));
     number
+}
+
+impl Found<'_> {
+    fn take_from(&mut self, metadata: &Metadata) {
+        self.id = FileId::on(self.id.volume, metadata);
+        if !metadata.is_dir() {
+            let bytes = metadata.blocks() * 512;
+            self.what = What::File {
+                bytes,
+                shared: (bytes > 0 && metadata.nlink() > 1).then(|| Storage {
+                    device: metadata.dev() as i32,
+                    id: metadata.ino(),
+                }),
+            };
+        }
+    }
 }
 
 fn fill(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
@@ -148,8 +174,16 @@ fn fill(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
     usize::try_from(count).map_err(|_| io::Error::last_os_error())
 }
 
+struct Parsed<'a> {
+    found: Found<'a>,
+    device: i32,
+    in_full: bool,
+}
+
 // macOS packs the attributes in this order and leaves out the ones that a volume does not have.
-fn parse(record: &[u8]) -> (Found<'_>, i32) {
+// FAT has no allocated size. FAT and exFAT have no id of their own for an empty file, so macOS makes
+// one up, and another one for lstat.
+fn parse(record: &[u8]) -> Parsed<'_> {
     let mut fields = Fields(record);
     let common = fields.u32();
     let _volume = fields.u32();
@@ -192,17 +226,22 @@ fn parse(record: &[u8]) -> (Found<'_>, i32) {
         },
         _ => What::Unreadable,
     };
-    let what = if error.unwrap_or(0) == 0 {
-        what
-    } else {
-        What::Unreadable
-    };
-    let id = FileId {
-        volume: 0,
-        inode,
-        created: created.unwrap_or(0),
-    };
-    (Found { name, id, what }, device)
+    let failed = error.unwrap_or(0) != 0;
+    let is_dir = object == Some(VDIR);
+    let in_full = created.is_some() && (is_dir || clone.is_some() || bytes.unwrap_or(0) > 0);
+    Parsed {
+        found: Found {
+            name,
+            id: FileId {
+                volume: 0,
+                inode,
+                created: created.unwrap_or(0),
+            },
+            what: if failed { What::Unreadable } else { what },
+        },
+        device,
+        in_full: in_full || failed || mount_status != 0,
+    }
 }
 
 // macOS shows the content of some disk images, such as the cryptexes of the system, inside a
