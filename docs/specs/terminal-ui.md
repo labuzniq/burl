@@ -71,6 +71,7 @@ The footer lists only the keys that work at that moment.
 | Final | `41.2 GB` |
 | Unfinished | `12.3 GB…`, dim |
 | Remembered for more than one minute | `41.2 GB  3d`, dim, with its age |
+| Remembered with a date in the future | `41.2 GB  ?`, dim |
 | Incomplete | `41.2 GB+`, and the header says how many directories could not be read |
 | Cannot be read | `no access` |
 | On another disk | `other disk`, not part of the total |

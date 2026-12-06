@@ -4,7 +4,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, DirBuilder, OpenOptions},
     io::{self, Write},
-    ops::Bound,
+    ops::{Bound, RangeInclusive},
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
         fs::{DirBuilderExt, OpenOptionsExt},
@@ -58,11 +58,17 @@ impl Memory {
         self.forget_below(path, |_, _| true);
     }
 
-    /// Forgets the directories below `path` that a walk which began at `since` did not find.
+    /// Forgets the directories below `path` that a walk which ran during `walk` did not find.
     /// Those on `other_disks` stay, because the walk did not look there.
-    pub fn forget_unseen(&mut self, path: &Path, since: SystemTime, other_disks: &[PathBuf]) {
+    pub fn forget_unseen(
+        &mut self,
+        path: &Path,
+        walk: RangeInclusive<SystemTime>,
+        other_disks: &[PathBuf],
+    ) {
         self.forget_below(path, |below, remembered| {
-            remembered.at < since && !other_disks.iter().any(|disk| below.starts_with(disk))
+            !walk.contains(&remembered.at)
+                && !other_disks.iter().any(|disk| below.starts_with(disk))
         });
     }
 
@@ -280,12 +286,13 @@ mod tests {
         let mut sizes = memory(&[
             ("/a", 1, 5),
             ("/a/gone", 1, 5),
+            ("/a/gone with a wrong date", 1, 99),
             ("/a/new", 1, 9),
             ("/b", 1, 5),
         ]);
-        sizes.forget_unseen(Path::new("/a"), seconds(8), &[]);
+        sizes.forget_unseen(Path::new("/a"), seconds(8)..=seconds(9), &[]);
         assert_eq!(paths(&sizes), ["/a", "/a/new", "/b"]);
-        sizes.forget_unseen(Path::new("/"), seconds(8), &[]);
+        sizes.forget_unseen(Path::new("/"), seconds(8)..=seconds(9), &[]);
         assert_eq!(paths(&sizes), ["/a/new"]);
     }
 }

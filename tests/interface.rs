@@ -817,6 +817,30 @@ fn a_size_that_has_been_on_the_screen_for_more_than_a_minute_shows_its_age() {
 }
 
 #[test]
+fn a_size_from_the_future_does_not_look_final() {
+    let mut memory = Memory::default();
+    for (path, ahead) in [
+        ("/Library", 60),
+        ("/Users", 61),
+        ("/opt", 400 * 24 * 60 * 60),
+    ] {
+        let at = start() + Duration::from_secs(ahead);
+        memory.record(path.into(), Remembered { size: size(GB), at });
+    }
+    let mut burl = Burl::with_memory(memory);
+    let sidebar = burl.sidebar();
+    assert!(sidebar[1].ends_with(" 1.0 GB"), "{sidebar:?}");
+    assert!(sidebar[2].ends_with(" 1.0 GB  ?"), "{sidebar:?}");
+    assert!(sidebar[3].ends_with(" 1.0 GB  ?"), "{sidebar:?}");
+    for _ in 0..3 {
+        burl.press(Key::Down);
+    }
+    burl.press(SPACE);
+    assert!(burl.main()[0].ends_with("1.0 GB  ?"));
+    assert!(burl.is_dim("1.0 GB  ?"));
+}
+
+#[test]
 fn a_big_file_shows_its_age_since_it_was_found() {
     let mut burl = Burl::in_main("/Users", vec![dir("ann")]);
     burl.press(Key::Char('b'));

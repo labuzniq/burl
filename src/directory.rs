@@ -120,7 +120,7 @@ impl Directory {
                 match total {
                     Measure::Counting(_) => false,
                     Measure::Final(_) => {
-                        memory.forget_unseen(&self.path, self.since, &self.other_disks);
+                        memory.forget_unseen(&self.path, self.since..=now, &self.other_disks);
                         true
                     }
                     Measure::NoAccess => {

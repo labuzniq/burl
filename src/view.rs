@@ -1,4 +1,7 @@
-use std::{ffi::OsStr, time::SystemTime};
+use std::{
+    ffi::OsStr,
+    time::{Duration, SystemTime},
+};
 
 use ratatui::{
     Frame,
@@ -343,11 +346,11 @@ fn label(shown: Shown, now: SystemTime) -> Label {
             ..Label::bytes(size.bytes)
         },
         Shown::Ended(remembered) => {
-            let seconds = now
-                .duration_since(remembered.at)
-                .unwrap_or_default()
-                .as_secs();
-            let age = age(seconds);
+            let age = match now.duration_since(remembered.at) {
+                Ok(past) => age(past),
+                Err(error) if age(error.duration()).is_empty() => String::new(),
+                Err(_) => "?".to_owned(),
+            };
             Label {
                 mark: if remembered.size.unread_dirs > 0 {
                     "+"
@@ -366,7 +369,8 @@ fn label(shown: Shown, now: SystemTime) -> Label {
     }
 }
 
-fn age(seconds: u64) -> String {
+fn age(past: Duration) -> String {
+    let seconds = past.as_secs();
     let minutes = seconds / 60;
     let (hours, days) = (minutes / 60, minutes / 60 / 24);
     match () {
