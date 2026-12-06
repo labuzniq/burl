@@ -46,6 +46,7 @@ pub struct Failure {
 pub enum Cause {
     Replaced,
     OtherVolume,
+    AlreadyInTrash,
     Io(io::Error),
     TrashRefused(String),
 }
@@ -121,6 +122,9 @@ pub fn trash(target: Target) -> Result<Option<PathBuf>, Failure> {
                 error.localizedDescription().to_string(),
             ))
         })?;
+    if FileId::at(&target.path).is_ok_and(|id| id == target.id) {
+        return Err(target.untouched(Cause::AlreadyInTrash));
+    }
     Ok(trashed.and_then(|url| url.to_file_path()))
 }
 
@@ -263,6 +267,7 @@ impl fmt::Display for Cause {
         match self {
             Self::Replaced => f.write_str("something else is now at this path"),
             Self::OtherVolume => f.write_str("another volume is mounted here"),
+            Self::AlreadyInTrash => f.write_str("it is already in the Trash"),
             Self::Io(error) => write!(f, "{error}"),
             Self::TrashRefused(message) => f.write_str(&shown_name(message.as_ref())),
         }

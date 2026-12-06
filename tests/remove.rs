@@ -267,6 +267,21 @@ fn trash_moves_a_link_and_not_the_directory_behind_it() {
 }
 
 #[test]
+fn an_entry_in_the_trash_cannot_be_trashed_again() {
+    let (_temp, root) = temp();
+    let path = root.join(root.file_name().unwrap());
+    fs::write(&path, "").unwrap();
+    let before = id(&path);
+    let trashed = trash(target(&path)).unwrap().unwrap();
+    assert_eq!(id(&trashed), before);
+
+    let again = trash(target(&trashed));
+
+    fs::remove_file(&trashed).unwrap();
+    assert!(matches!(again.unwrap_err().cause, Cause::AlreadyInTrash));
+}
+
+#[test]
 fn a_failed_trash_leaves_the_entry() {
     let (_temp, root) = temp();
     let locked = root.join("locked");
