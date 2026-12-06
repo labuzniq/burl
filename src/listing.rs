@@ -1,4 +1,4 @@
-use std::{io, os::unix::fs::MetadataExt, path::Path};
+use std::{io, path::Path};
 
 use crate::{
     disk::{Found, Reader, What},
@@ -28,12 +28,9 @@ pub(crate) fn entry(dir: &Path, found: &Found, kind: Kind) -> Entry {
     if let What::Dir(what) = found.what
         && (what.mounted || what.firmlink)
         && kind != Kind::OtherDisk
-        && let Ok(visible) = dir.join(found.name).symlink_metadata()
+        && let Ok(visible) = FileId::at(&dir.join(found.name))
     {
-        id = FileId {
-            device: visible.dev() as i32,
-            inode: visible.ino(),
-        };
+        id = visible;
     }
     Entry {
         name: found.name.to_owned(),

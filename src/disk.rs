@@ -11,12 +11,16 @@ use std::{
 };
 
 use libc::{
-    ATTR_BIT_MAP_COUNT, ATTR_CMN_DEVID, ATTR_CMN_FILEID, ATTR_CMN_FLAGS, ATTR_CMN_NAME,
-    ATTR_CMN_OBJTYPE, ATTR_CMN_RETURNED_ATTRS, ATTR_CMNEXT_CLONEID, ATTR_CMNEXT_EXT_FLAGS,
-    ATTR_DIR_MOUNTSTATUS, ATTR_FILE_ALLOCSIZE, ATTR_FILE_LINKCOUNT, FSOPT_ATTR_CMN_EXTENDED,
+    ATTR_BIT_MAP_COUNT, ATTR_CMN_CRTIME, ATTR_CMN_DEVID, ATTR_CMN_FILEID, ATTR_CMN_FLAGS,
+    ATTR_CMN_NAME, ATTR_CMN_OBJTYPE, ATTR_CMN_RETURNED_ATTRS, ATTR_CMNEXT_CLONEID,
+    ATTR_CMNEXT_EXT_FLAGS, ATTR_DIR_MOUNTSTATUS, ATTR_FILE_ALLOCSIZE, ATTR_FILE_LINKCOUNT,
+    FSOPT_ATTR_CMN_EXTENDED,
 };
 
-use crate::model::FileId;
+use crate::{
+    model::{FileId, nanoseconds},
+    volumes,
+};
 
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
 const EF_MAY_SHARE_BLOCKS: u64 = 1;
@@ -53,6 +57,7 @@ pub struct Storage {
 
 pub struct Reader {
     buffer: Vec<u8>,
+    volumes: Vec<(i32, u64)>,
 }
 
 impl Reader {
@@ -60,6 +65,7 @@ impl Reader {
         never_download();
         Reader {
             buffer: vec![0; BUFFER_BYTES],
+            volumes: Vec::new(),
         }
     }
 
@@ -89,7 +95,8 @@ impl Reader {
             for _ in 0..count {
                 let length = u32::from_ne_bytes(*rest.first_chunk().unwrap()) as usize;
                 let (record, next) = rest.split_at(length);
-                let mut found = parse(&record[4..]);
+                let (mut found, device) = parse(&record[4..]);
+                found.id.volume = volume_number(&mut self.volumes, device);
                 if let What::Dir(child) = &mut found.what
                     && child.grafted
                 {
@@ -103,6 +110,15 @@ impl Reader {
     }
 }
 
+fn volume_number(known: &mut Vec<(i32, u64)>, device: i32) -> u64 {
+    if let Some((_, number)) = known.iter().find(|(other, _)| *other == device) {
+        return *number;
+    }
+    let number = volumes::lasting_number(device);
+    known.push((device, number));
+    number
+}
+
 fn fill(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
     let mut wanted = libc::attrlist {
         bitmapcount: ATTR_BIT_MAP_COUNT,
@@ -112,6 +128,7 @@ fn fill(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
             | ATTR_CMN_NAME
             | ATTR_CMN_DEVID
             | ATTR_CMN_OBJTYPE
+            | ATTR_CMN_CRTIME
             | ATTR_CMN_FLAGS
             | ATTR_CMN_FILEID,
         volattr: 0,
@@ -132,7 +149,7 @@ fn fill(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
 }
 
 // macOS packs the attributes in this order and leaves out the ones that a volume does not have.
-fn parse(record: &[u8]) -> Found<'_> {
+fn parse(record: &[u8]) -> (Found<'_>, i32) {
     let mut fields = Fields(record);
     let common = fields.u32();
     let _volume = fields.u32();
@@ -148,6 +165,8 @@ fn parse(record: &[u8]) -> Found<'_> {
     };
     let device = fields.u32_if(common & ATTR_CMN_DEVID).unwrap_or(0) as i32;
     let object = fields.u32_if(common & ATTR_CMN_OBJTYPE);
+    let created = (common & ATTR_CMN_CRTIME != 0)
+        .then(|| nanoseconds(fields.u64() as i64, fields.u64() as i64));
     let flags = fields.u32_if(common & ATTR_CMN_FLAGS).unwrap_or(0);
     let inode = fields.u64_if(common & ATTR_CMN_FILEID).unwrap_or(0);
     let mount_status = fields.u32_if(dir & ATTR_DIR_MOUNTSTATUS).unwrap_or(0);
@@ -178,11 +197,12 @@ fn parse(record: &[u8]) -> Found<'_> {
     } else {
         What::Unreadable
     };
-    Found {
-        name,
-        id: FileId { device, inode },
-        what,
-    }
+    let id = FileId {
+        volume: 0,
+        inode,
+        created: created.unwrap_or(0),
+    };
+    (Found { name, id, what }, device)
 }
 
 // macOS shows the content of some disk images, such as the cryptexes of the system, inside a

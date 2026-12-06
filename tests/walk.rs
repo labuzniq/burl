@@ -12,7 +12,7 @@ use std::{
 
 use burl::{
     listing,
-    model::{BigFile, Entry, Kind, Measure, Report, RowId, Size},
+    model::{BigFile, Entry, FileId, Kind, Measure, Report, RowId, Size},
     walk::Walk,
 };
 use tempfile::TempDir;
@@ -154,9 +154,7 @@ fn a_directory_is_the_sum_of_everything_below_it() {
     assert_eq!(outcome.row("empty"), complete(0));
     let (_, entry, listed) = outcome.entry("top");
     assert_eq!((&entry.kind, listed), (&Kind::File, Some(complete(top))));
-    let on_disk = tree.path("top").metadata().unwrap();
-    assert_eq!(entry.id.inode, on_disk.ino());
-    assert_eq!(entry.id.device as u64, on_disk.dev());
+    assert_eq!(entry.id, FileId::at(&tree.path("top")).unwrap());
 
     let size = |bytes| {
         Some(Size {
@@ -361,7 +359,7 @@ fn the_biggest_files_are_the_largest_200_and_a_shared_file_is_there_once() {
     assert_eq!(sizes, expected);
     for file in &biggest {
         assert!(file.path.starts_with(&tree.root));
-        assert_eq!(file.id.inode, file.path.metadata().unwrap().ino());
+        assert_eq!(file.id, FileId::at(&file.path).unwrap());
     }
 }
 
@@ -426,9 +424,51 @@ fn an_entry_has_the_id_that_lstat_returns() {
         let entries = rows.chain(listing::directories(dir).unwrap());
         for entry in entries.filter(|entry| entry.kind != Kind::OtherDisk) {
             let path = dir.join(&entry.name);
-            let on_disk = path.symlink_metadata().unwrap();
-            assert_eq!(entry.id.inode, on_disk.ino(), "{}", path.display());
-            assert_eq!(entry.id.device as u64, on_disk.dev(), "{}", path.display());
+            let on_disk = FileId::at(&path).unwrap();
+            assert_eq!(entry.id, on_disk, "{}", path.display());
         }
     }
+}
+
+fn hdiutil(words: &str, paths: &[&Path]) {
+    let mut command = Command::new("hdiutil");
+    command.args(words.split(' ')).args(paths).arg("-quiet");
+    assert!(command.status().unwrap().success());
+}
+
+struct Mounted<'a>(&'a Path);
+
+impl<'a> Mounted<'a> {
+    fn new(image: &Path, at: &'a Path) -> Mounted<'a> {
+        hdiutil("attach -nobrowse -mountpoint", &[at, image]);
+        Mounted(at)
+    }
+}
+
+impl Drop for Mounted<'_> {
+    fn drop(&mut self) {
+        hdiutil("detach -force", &[self.0]);
+    }
+}
+
+#[test]
+fn an_exact_copy_of_a_disk_at_the_same_path_has_other_ids() {
+    let tree = Tree::new();
+    let [one, two] = ["one.dmg", "two.dmg"].map(|image| tree.path(image));
+    let card = tree.dir("card");
+    hdiutil("create -size 2m -layout NONE -fs HFS+", &[&one]);
+    let mounted = Mounted::new(&one, &card);
+    tree.file("card/photos/one", 10);
+    drop(mounted);
+    fs::copy(&one, &two).unwrap();
+
+    let [first, second] = [one, two].map(|image| {
+        let _mounted = Mounted::new(&image, &card);
+        let entries = listing::directories(&card).unwrap();
+        let photos = entries.into_iter().find(|entry| entry.name == "photos");
+        photos.unwrap().id
+    });
+
+    assert_eq!((first.inode, first.created), (second.inode, second.created));
+    assert_ne!(first, second);
 }

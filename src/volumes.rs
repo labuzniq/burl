@@ -2,7 +2,10 @@ use std::{
     collections::HashMap,
     ffi::{CStr, OsStr},
     fs, mem,
-    os::unix::ffi::OsStrExt,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, MetadataExt},
+    },
     path::{Path, PathBuf},
     ptr,
 };
@@ -17,6 +20,7 @@ pub(crate) struct Volumes {
 }
 
 struct Mount {
+    source: PathBuf,
     path: PathBuf,
     volume: Option<ApfsVolume>,
 }
@@ -29,6 +33,19 @@ struct ApfsVolume {
 
 pub fn mount_points() -> Vec<PathBuf> {
     mounts().into_iter().map(|mount| mount.path).collect()
+}
+
+/// macOS gives the device number of a disk that left to the next one, but it makes a new node in
+/// `/dev` for each disk that comes, and an inode there is never used again. A volume that has no
+/// node, such as a network volume, keeps its device number.
+pub(crate) fn lasting_number(device: i32) -> u64 {
+    let nodes = mounts()
+        .into_iter()
+        .filter_map(|mount| mount.source.symlink_metadata().ok());
+    nodes
+        .filter(|node| node.file_type().is_block_device())
+        .find(|node| node.rdev() as i32 == device)
+        .map_or(device as u64, |node| node.ino())
 }
 
 impl Volumes {
@@ -114,6 +131,7 @@ fn mounts() -> Vec<Mount> {
             let filesystem = text(&mount.f_fstypename);
             let source = text(&mount.f_mntfromname);
             Mount {
+                source: PathBuf::from(OsStr::from_bytes(&source)),
                 path: PathBuf::from(OsStr::from_bytes(&text(&mount.f_mntonname))),
                 volume: ApfsVolume::parse(
                     &String::from_utf8_lossy(&filesystem),
@@ -145,6 +163,7 @@ mod tests {
         Volumes {
             mounts: mounts
                 .map(|(filesystem, source, path)| Mount {
+                    source: source.into(),
                     path: path.into(),
                     volume: ApfsVolume::parse(filesystem, source),
                 })
