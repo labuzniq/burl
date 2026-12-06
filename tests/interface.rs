@@ -817,6 +817,20 @@ fn a_size_that_has_been_on_the_screen_for_more_than_a_minute_shows_its_age() {
 }
 
 #[test]
+fn a_big_file_shows_its_age_since_it_was_found() {
+    let mut burl = Burl::in_main("/Users", vec![dir("ann")]);
+    burl.press(Key::Char('b'));
+    burl.report(biggest(&[("/Users/ann/film", GB)], counting(GB)));
+    burl.wait(3 * 60_000);
+    let found = [("/Users/ann/new", 2 * GB), ("/Users/ann/film", GB)];
+    burl.report(biggest(&found, done(3 * GB)));
+    assert_eq!(burl.rows(), ["›ann/new 2.0 GB", "ann/film 1.0 GB 3m"]);
+    burl.wait(2 * 60_000);
+    assert_eq!(burl.rows(), ["›ann/new 2.0 GB 2m", "ann/film 1.0 GB 5m"]);
+    assert!(burl.is_dim("2.0 GB"));
+}
+
+#[test]
 fn an_empty_directory_says_so() {
     let mut burl = Burl::in_main("/Users", vec![]);
     burl.report(progress(&[], done(0)));

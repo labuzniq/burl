@@ -13,7 +13,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     app::{App, Key, Selected, View},
-    directory::Shown,
+    directory::{BigRow, Shown},
     model::Kind,
 };
 
@@ -220,10 +220,10 @@ fn content(selected: &Selected, index: usize, now: SystemTime) -> Option<(String
             Some((name, row.shown.bytes(), label))
         }
         View::Biggest => {
-            let file = directory.biggest.get(index)?;
+            let BigRow { file, shown } = directory.biggest.get(index)?;
             let below = file.path.strip_prefix(&directory.path);
             let path = clean(below.unwrap_or(&file.path).as_os_str());
-            Some((path, file.bytes, Label::bytes(file.bytes)))
+            Some((path, file.bytes, label(*shown, now)))
         }
     }
 }

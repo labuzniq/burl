@@ -1,6 +1,7 @@
 use std::{
     cmp::Reverse,
     ffi::OsStr,
+    mem,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -14,7 +15,7 @@ pub(crate) struct Directory {
     pub path: PathBuf,
     pub total: Shown,
     pub rows: Option<Rows>,
-    pub biggest: Vec<BigFile>,
+    pub biggest: Vec<BigRow>,
     pub since: SystemTime,
     other_disks: Vec<PathBuf>,
 }
@@ -26,6 +27,11 @@ pub(crate) struct Rows {
 
 pub(crate) struct Row {
     pub entry: Entry,
+    pub shown: Shown,
+}
+
+pub(crate) struct BigRow {
+    pub file: BigFile,
     pub shown: Shown,
 }
 
@@ -94,7 +100,14 @@ impl Directory {
                     rows.sort();
                 }
                 if let Some(biggest) = biggest {
-                    self.biggest = biggest;
+                    let before = mem::take(&mut self.biggest);
+                    let row = |file: BigFile| {
+                        let mut before = before.iter();
+                        let known = before.find(|row| row.file.id == file.id && row.file == file);
+                        let shown = known.map_or(Shown::file(file.bytes, now), |row| row.shown);
+                        BigRow { file, shown }
+                    };
+                    self.biggest = biggest.into_iter().map(row).collect();
                 }
                 self.total.update(total, now);
                 if let Measure::Final(size) = total {
@@ -159,6 +172,14 @@ impl Rows {
 }
 
 impl Shown {
+    fn file(bytes: u64, now: SystemTime) -> Shown {
+        let size = Size {
+            bytes,
+            unread_dirs: 0,
+        };
+        Shown::Ended(Remembered { size, at: now })
+    }
+
     pub fn remembered(memory: &Memory, path: &Path) -> Shown {
         memory.get(path).map_or(Shown::Nothing, Shown::Ended)
     }

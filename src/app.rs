@@ -398,7 +398,8 @@ impl Selected {
 
     fn biggest_place(&self) -> Option<usize> {
         let path = self.biggest_cursor.as_ref()?;
-        self.directory.biggest.iter().position(|f| f.path == *path)
+        let mut files = self.directory.biggest.iter();
+        files.position(|row| row.file.path == *path)
     }
 
     fn point(&mut self, index: usize) {
@@ -417,8 +418,8 @@ impl Selected {
 
     fn point_biggest(&mut self, index: usize) {
         let files = &self.directory.biggest;
-        if let Some(file) = files.get(index).or(files.last()) {
-            self.biggest_cursor = Some(file.path.clone());
+        if let Some(row) = files.get(index).or(files.last()) {
+            self.biggest_cursor = Some(row.file.path.clone());
         }
     }
 
