@@ -7,7 +7,7 @@ It owns exactly one thing: the way from "what is big?" to "that can go", one dir
 
 ## Two panes, one selected directory
 
-Navigation takes at least a quarter of the width, grows with the names in it up to half, starts at root, and reaches every directory with the arrow keys.
+Navigation always takes 45 percent of the width, starts at root, and reaches every directory with the arrow keys.
 Space selects a directory, and View shows the sizes of what is in it.
 When the cursor rests on a directory, `burl` starts to measure it, and stops when the cursor moves on.
 The person can also move into View and open a directory from its row; Navigation follows.

@@ -11,5 +11,6 @@ pub mod notes;
 pub mod remove;
 pub mod runtime;
 pub mod screen;
+mod style;
 pub mod volumes;
 pub mod walk;

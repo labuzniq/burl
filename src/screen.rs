@@ -1,12 +1,12 @@
-use std::time::{Duration, SystemTime};
+use std::{iter, time::SystemTime};
 
 use ratatui::{
     Frame,
     buffer::Buffer,
-    layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style, Stylize},
+    layout::{Constraint, Layout, Margin, Rect},
+    style::{Style, Stylize},
     text::{Line, Span},
-    widgets::{Clear, Paragraph, Widget, Wrap},
+    widgets::{Block, Clear, Padding, Paragraph, Widget, Wrap},
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -15,42 +15,107 @@ use crate::{
     app::{Answer, App, Content, Key, Question, Removal, Selected},
     directory::{BigRow, Shown},
     model::Kind,
-    navigation,
     remove::{How, shown_name},
+    style,
 };
 
 const SMALLEST: (u16, u16) = (60, 15);
 
-type Hint = (&'static [Key], &'static str, &'static str);
+#[derive(Clone, Copy)]
+struct Hint {
+    keys: &'static [Key],
+    sign: &'static str,
+    does: &'static str,
+}
 
-const KEYS: &[Hint] = &[
-    (&[Key::Up, Key::Down], "↑↓", "move"),
-    (&[Key::Char(' ')], "space", "measure"),
-    (&[Key::Right], "→", "go in"),
-    (&[Key::Left], "←", "go out"),
-    (&[Key::Tab], "tab", "other pane"),
-    (&[Key::Char('b')], "b", "biggest files"),
-    (&[Key::Char('t')], "t", "trash"),
-    (&[Key::Char('e')], "e", "erase"),
-    (&[Key::Char('a')], "a", "administrator"),
-    (&[Key::Char('q')], "q", "quit"),
+const fn hint(keys: &'static [Key], sign: &'static str, does: &'static str) -> Hint {
+    Hint { keys, sign, does }
+}
+
+const KEYS: &[(Hint, &str)] = &[
+    (
+        hint(&[Key::Up, Key::Down], "↑↓", "move"),
+        "Move the cursor one row.",
+    ),
+    (
+        hint(&[Key::Char(' ')], "space", "measure"),
+        "Measure the directory and show what is in it.",
+    ),
+    (hint(&[Key::Right], "→", "go in"), "Go into the directory."),
+    (
+        hint(&[Key::Left], "←", "go out"),
+        "Go out to the directory above.",
+    ),
+    (
+        hint(&[Key::Tab], "tab", "other pane"),
+        "Move between Navigation and View.",
+    ),
+    (
+        hint(&[Key::Char('b')], "b", "biggest files"),
+        "Switch to the biggest files below, and back.",
+    ),
+    (
+        hint(&[Key::Char('t')], "t", "trash"),
+        "Move the entry to the Trash, after a question.",
+    ),
+    (
+        hint(&[Key::Char('e')], "e", "erase"),
+        "Erase it for good, after you type its name.",
+    ),
+    (
+        hint(&[Key::Char('a')], "a", "administrator"),
+        "Measure again with administrator rights.",
+    ),
+    (
+        hint(&[Key::Char('h')], "h", "help"),
+        "Open this help, and close it.",
+    ),
+    (hint(&[Key::Char('q')], "q", "quit"), "Quit."),
+];
+const HELP_KEYS: &[Hint] = &[
+    hint(&[Key::Char('h'), Key::Escape], "h esc", "close help"),
+    hint(&[Key::Char('q')], "q", "quit"),
 ];
 const TRASH_KEYS: &[Hint] = &[
-    (&[Key::Char('y')], "y", "move to the Trash"),
-    (&[Key::Escape], "esc", "keep it"),
+    hint(&[Key::Char('y')], "y", "move to the Trash"),
+    hint(&[Key::Escape], "esc", "keep it"),
 ];
 const ERASE_KEYS: &[Hint] = &[
-    (&[Key::Enter], "enter", "erase for good"),
-    (&[Key::Escape], "esc", "keep it"),
+    hint(&[Key::Enter], "enter", "erase for good"),
+    hint(&[Key::Escape], "esc", "keep it"),
+];
+
+const AGES: &[(Freshness, &str, &str)] = &[
+    (
+        Freshness::Fresh,
+        "0-1m",
+        "Green: measured up to 1 minute ago.",
+    ),
+    (
+        Freshness::Recent,
+        "1-10m",
+        "Yellow: measured up to 10 minutes ago.",
+    ),
+    (
+        Freshness::Old,
+        "10m+",
+        "Red: measured more than 10 minutes ago.",
+    ),
+];
+const MARKS: &[(&str, &str)] = &[
+    ("…", "The size is not finished."),
+    ("+", "Some directories inside could not be read."),
+    ("?", "The size has a date in the future."),
 ];
 
 const VALUE: usize = 8;
 const MARK: usize = 2;
-const AGE: usize = 4;
-const READABLE_NAME: usize = 10;
-const WITH_BARS: usize = 64;
-const SMALLEST_VIEW: u16 = 40;
+const DOT: u16 = 1;
+const VIEW_GUTTER: u16 = 3;
+const NAVIGATION_GUTTER: usize = 2;
 const NAVIGATION_STEP: usize = 2;
+const READABLE_NAME: usize = 10;
+const WITH_BARS: usize = 50;
 
 /// Draws a frame, and says whether the window is large enough for it.
 ///
@@ -59,23 +124,29 @@ pub fn draw(frame: &mut Frame, app: &App, now: SystemTime) -> bool {
     let area = frame.area();
     let buffer = frame.buffer_mut();
     let width = area.width.max(SMALLEST.0);
-    let (keys, question) = match &app.removal {
+    let (mut hints, question) = match &app.removal {
         Removal::Asking(asked) => {
-            let keys = match asked.answer {
+            let hints = match asked.answer {
                 Answer::Yes => TRASH_KEYS,
                 Answer::Name(_) => ERASE_KEYS,
             };
-            (keys, Some(question(app, asked, width, now)))
+            (hints.to_vec(), Some(question(app, asked, width, now)))
         }
-        Removal::Idle | Removal::Running(..) => (KEYS, None),
+        Removal::Idle | Removal::Running(..) => {
+            (KEYS.iter().map(|(hint, _)| *hint).collect(), None)
+        }
     };
-    let help_bar_height = key_lines(keys, width, |_| true).len() as u16;
+    let has_legend = question.is_none();
+    let reserved = help_bar(&hints, has_legend, width).len() as u16;
+    let help = app.help_is_open.then(help);
+    let help_height = help.as_ref().map_or(0, |lines| lines.len() as u16 + 2);
     let question_height = question.as_ref().map_or(0, Vec::len) as u16;
-    let height = SMALLEST.1.max(question_height + help_bar_height);
+    let height = SMALLEST.1.max(question_height.max(help_height) + reserved);
     if area.width < width || area.height < height {
-        let [purpose, way_out] = match question {
-            Some(_) => [" to show the question", " Esc keeps the entry."],
-            None => ["", ""],
+        let [purpose, way_out] = match (question, help) {
+            (Some(_), _) => [" to show the question", " Esc keeps the entry."],
+            (None, Some(_)) => [" to show the help", " Esc goes back."],
+            (None, None) => ["", ""],
         };
         let text = format!(
             "The window is too small{purpose}. burl needs {width}x{height}, and this is {}x{}.{way_out}",
@@ -85,28 +156,27 @@ pub fn draw(frame: &mut Frame, app: &App, now: SystemTime) -> bool {
         text.render(area, buffer);
         return false;
     }
-    let notice = question.unwrap_or_else(|| notice(app, area.width, area.height - help_bar_height));
-    let [panes, notice_area, help_bar] = Layout::vertical([
+    let mut notice = question.unwrap_or_else(|| notice(app, width, area.height - reserved));
+    if notice.len() > usize::from(area.height - reserved - help_height) {
+        notice.clear();
+    }
+    let [panes, notice_area, help_bar_area] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(notice.len() as u16),
-        Constraint::Length(help_bar_height),
+        Constraint::Length(reserved),
     ])
     .areas(area);
-    let lines = app.navigation.lines();
-    let wanted = wanted_width(&lines);
-    let smallest = area.width / 4 - 1;
-    let largest = (area.width / 2).min(area.width - 1 - SMALLEST_VIEW);
-    let navigation_width = u16::try_from(wanted).unwrap_or(u16::MAX);
-    let [navigation, split_bar, view] = Layout::horizontal([
-        Constraint::Length(navigation_width.clamp(smallest, largest)),
+    let [navigation, split_bar, _, view] = Layout::horizontal([
+        Constraint::Percentage(45),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Fill(1),
     ])
     .areas(panes);
 
-    draw_navigation(buffer, navigation, app, &lines, wanted, now);
+    draw_navigation(buffer, navigation, app, now);
     for y in split_bar.rows() {
-        buffer.set_span(y.x, y.y, &"│".dim(), 1);
+        buffer.set_string(y.x, y.y, "│", style::QUIET);
     }
     match &app.selected {
         Some(selected) => draw_view(buffer, view, app, selected, now),
@@ -114,11 +184,46 @@ pub fn draw(frame: &mut Frame, app: &App, now: SystemTime) -> bool {
     }
     Clear.render(notice_area, buffer);
     Paragraph::new(notice).render(notice_area, buffer);
-    let keys = key_lines(keys, area.width, |keys| {
-        keys.iter().any(|key| app.works(*key, now))
-    });
-    Paragraph::new(keys).render(help_bar, buffer);
+    if let Some(lines) = help {
+        draw_help(buffer, panes, lines);
+        hints = HELP_KEYS.to_vec();
+    }
+    hints.retain(|hint| hint.keys.iter().any(|key| app.works(*key, now)));
+    let lines = help_bar(&hints, has_legend, width);
+    let rows = help_bar_area.rows().rev();
+    for (line, row) in lines.iter().rev().zip(rows) {
+        buffer.set_line(row.x, row.y, line, row.width);
+    }
     true
+}
+
+fn help() -> Vec<Line<'static>> {
+    let row = |sign: Span<'static>, text: &'static str| {
+        let gap = " ".repeat("space  ".len() - sign.width());
+        Line::from(vec![sign, gap.into(), text.into()])
+    };
+    let mut lines = Vec::new();
+    for (hint, text) in KEYS {
+        lines.push(row(Span::styled(hint.sign, style::STRONG_ACCENT), text));
+    }
+    lines.push(Line::default());
+    lines.extend(AGES.iter().map(|(age, _, text)| row(age.dot(), text)));
+    lines.extend(MARKS.iter().map(|(mark, text)| row((*mark).into(), text)));
+    lines
+}
+
+fn draw_help(buffer: &mut Buffer, area: Rect, lines: Vec<Line>) {
+    let widest = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+    let window = area.centered(
+        Constraint::Length(widest + 4),
+        Constraint::Length(lines.len() as u16 + 2),
+    );
+    Clear.render(window.outer(Margin::new(1, 0)), buffer);
+    let block = Block::bordered()
+        .border_style(style::ACCENT)
+        .title(Span::styled(" Help ", style::STRONG_ACCENT))
+        .padding(Padding::horizontal(1));
+    Paragraph::new(lines).block(block).render(window, buffer);
 }
 
 fn notice(app: &App, width: u16, height: u16) -> Vec<Line<'static>> {
@@ -139,18 +244,27 @@ fn notice(app: &App, width: u16, height: u16) -> Vec<Line<'static>> {
 
 fn question(app: &App, asked: &Question, width: u16, now: SystemTime) -> Vec<Line<'static>> {
     let width = usize::from(width);
-    let title = match asked.answer {
-        Answer::Yes => "Move this to the Trash?",
-        Answer::Name(_) => "Erase this for good? It does not go to the Trash.",
+    let (title, title_style) = match asked.answer {
+        Answer::Yes => ("Move this to the Trash?", style::TRASH),
+        Answer::Name(_) => (
+            "Erase this for good? It does not go to the Trash.",
+            style::ERASE,
+        ),
     };
     let mut lines = vec![
-        Line::from("─".repeat(width)).dim(),
-        Line::from(format!(" {title}")).bold(),
+        Line::styled("─".repeat(width), style::QUIET),
+        Line::styled(format!(" {title}"), title_style),
     ];
     let path = cut(&shown_name(asked.entry.path.as_os_str()), width - 2);
     lines.extend(path.iter().map(|line| Line::from(format!(" {line}"))));
-    let size = label(app.shown(&asked.entry.path), now).compact();
-    lines.push(Line::from(format!(" Size: {size}")));
+    let shown = app.shown(&asked.entry.path);
+    let Label { value, mark, .. } = label(shown, now);
+    let age = match shown {
+        Shown::Ended(remembered) => age(remembered.at, now),
+        _ => String::new(),
+    };
+    let mark = fill(mark, MARK);
+    lines.push(Line::from(format!(" Size: {value}{mark}{age}")));
 
     if let Answer::Name(typed) = &asked.answer {
         let name = shown_name(asked.entry.path.file_name().unwrap_or_default());
@@ -171,77 +285,86 @@ fn question(app: &App, asked: &Question, width: u16, now: SystemTime) -> Vec<Lin
     lines
 }
 
-fn key_lines(keys: &[Hint], width: u16, works: impl Fn(&[Key]) -> bool) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::default()];
-    for (keys, sign, does) in keys {
-        if !works(keys) {
-            continue;
+fn help_bar(hints: &[Hint], has_legend: bool, width: u16) -> Vec<Line<'static>> {
+    let hints = hints.iter().map(|Hint { sign, does, .. }| {
+        let sign = Span::styled(format!(" {sign}"), style::STRONG_ACCENT);
+        vec![sign, format!(" {does} ").into()]
+    });
+    let legend = has_legend.then(|| {
+        let mut legend = vec![" measured".into()];
+        for (age, short, _) in AGES {
+            legend.extend([" ".into(), age.dot(), format!(" {short} ").into()]);
         }
-        let hint = [format!(" {sign}").bold(), format!(" {does} ").dim()];
-        let hint_width: usize = hint.iter().map(Span::width).sum();
-        if lines[lines.len() - 1].width() + hint_width > width.into() {
+        legend.push("ago ".into());
+        legend
+    });
+    let mut lines = vec![Line::default()];
+    for part in hints.chain(legend) {
+        let part_width: usize = part.iter().map(Span::width).sum();
+        if lines[lines.len() - 1].width() + part_width > width.into() {
             lines.push(Line::default());
         }
         let last = lines.len() - 1;
-        lines[last].spans.extend(hint);
+        lines[last].spans.extend(part);
     }
     lines
 }
 
-fn navigation_name(line: &navigation::Line) -> String {
-    shown_name(line.path.file_name().unwrap_or(line.path.as_os_str()))
+fn header_caption_body(area: Rect) -> [Rect; 3] {
+    Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Fill(1),
+    ])
+    .areas(area)
 }
 
-fn wanted_width(lines: &[navigation::Line]) -> usize {
-    lines.iter().fold(0, |widest, line| {
-        let indent = line.depth.saturating_sub(1) * NAVIGATION_STEP;
-        let around_name = 1 + indent + 1 + VALUE + MARK + AGE;
-        let name = line.path.file_name().unwrap_or(line.path.as_os_str());
-        let columns_at_most = name.len();
-        if around_name + columns_at_most <= widest {
-            return widest;
-        }
-        widest.max(around_name + navigation_name(line).width())
-    })
+fn highlight(buffer: &mut Buffer, row: Rect, has_keys: bool) {
+    let before_dot = Rect {
+        width: row.width - DOT,
+        ..row
+    };
+    let style = if has_keys {
+        style::CURSOR
+    } else {
+        style::CURSOR_WITHOUT_KEYS
+    };
+    buffer.set_style(before_dot, style);
 }
 
-fn draw_navigation(
-    buffer: &mut Buffer,
-    area: Rect,
-    app: &App,
-    lines: &[navigation::Line],
-    wanted: usize,
-    now: SystemTime,
-) {
+fn draw_navigation(buffer: &mut Buffer, area: Rect, app: &App, now: SystemTime) {
+    let lines = app.navigation.lines();
     let cursor = lines
         .iter()
         .position(|line| line.path == app.navigation.cursor);
     let cursor = cursor.unwrap_or(0);
     let selected = app.selected.as_ref().map(|s| &s.directory.path);
     let has_keys = !app.selected.as_ref().is_some_and(|s| s.has_keys);
-    let width = usize::from(area.width);
-
-    let step = if width < 24 { 1 } else { NAVIGATION_STEP };
-    let indent = |depth: usize| depth.saturating_sub(1) * step;
-    let deepest = width - 1 - READABLE_NAME;
-    let hidden_indent = if wanted <= width {
-        0
-    } else {
-        indent(lines[cursor].depth).saturating_sub((width / 3).min(deepest - step))
+    let rows_area = Rect {
+        width: area.width - 1,
+        ..area
     };
+    let width = usize::from(rows_area.width);
 
-    let visible = scrolled(lines.len(), cursor, area.height);
-    for ((index, line), row) in lines.iter().enumerate().skip(visible).zip(area.rows()) {
+    let room = width - NAVIGATION_GUTTER - usize::from(DOT);
+    let indent = |depth: usize| depth.saturating_sub(1) * NAVIGATION_STEP;
+    let hidden_indent = indent(lines[cursor].depth).saturating_sub(width / 3);
+
+    let [root, _, below] = header_caption_body(rows_area);
+    let from = 1 + scrolled(lines.len() - 1, cursor.saturating_sub(1), below.height);
+    let indexes = iter::once(0).chain(from..lines.len());
+    for (index, row) in indexes.zip(iter::once(root).chain(below.rows())) {
+        let line = &lines[index];
         let indent = indent(line.depth)
             .saturating_sub(hidden_indent)
-            .min(deepest);
+            .min(room - READABLE_NAME);
         let is_selected = selected == Some(&line.path);
         let gutter = match (index == cursor, is_selected) {
-            (true, _) => "›",
-            (false, true) => "•",
-            (false, false) => " ",
+            (true, _) => "› ",
+            (false, true) => "◆ ",
+            (false, false) => "  ",
         };
-        let name = navigation_name(line);
+        let name = shown_name(line.path.file_name().unwrap_or(line.path.as_os_str()));
         let measuring = app.measuring().filter(|d| d.path == line.path);
         let label = match (measuring, app.memory.get(&line.path), line.kind) {
             (Some(directory), _, _) => label(directory.total, now),
@@ -250,71 +373,66 @@ fn draw_navigation(
             (_, _, Some(kind)) => kind_label(kind).unwrap_or_default(),
             _ => Label::default(),
         };
-        let label = app.removing(&line.path).map_or(label, removing_label);
-        let mut size = label.compact();
-        if !size.is_empty() {
-            size.push(' ');
-        }
+        let mut label = app.removing(&line.path).map_or(label, removing_label);
 
-        let room = width - 1 - indent;
+        let room = room - indent;
+        let mut size = label.size(width / 2);
         let mut name_room = room.saturating_sub(size.width() + 1);
-        if size.is_empty() || name_room < name.width().min(READABLE_NAME) {
+        if size.trim().is_empty() || name_room < name.width().min(READABLE_NAME) {
+            label = Label::default();
             size.clear();
             name_room = room;
         }
         let name = fill(&shorten(&name, name_room), room - size.width());
         let name_style = if is_selected {
-            Style::new().bold()
+            style::STRONG_ACCENT
         } else {
             Style::new()
         };
         let line = Line::from(vec![
-            gutter.into(),
+            Span::styled(gutter, name_style),
             " ".repeat(indent).into(),
             Span::styled(name, name_style),
             Span::styled(size, label.style()),
+            label.dot(),
         ]);
         buffer.set_line(row.x, row.y, &line, row.width);
-        if index == cursor && has_keys {
-            buffer.set_style(row, Modifier::REVERSED);
+        if index == cursor {
+            highlight(buffer, row, has_keys);
         }
     }
 }
 
 fn draw_view(buffer: &mut Buffer, area: Rect, app: &App, selected: &Selected, now: SystemTime) {
     let directory = &selected.directory;
-    let [header, caption, body] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Fill(1),
-    ])
-    .areas(area);
+    let [header, caption, body] = header_caption_body(area);
 
     let path = shown_name(directory.path.as_os_str());
     let total = label(directory.total, now);
     let total = app.removing(&directory.path).map_or(total, removing_label);
-    let line = row_line(area.width, " ", path.bold(), None, &total);
+    let path = Span::styled(path, style::STRONG_ACCENT);
+    let line = row_line(area.width, "   ", path, None, &total);
     buffer.set_line(header.x, header.y, &line, header.width);
 
     let mut notes = Vec::new();
     if selected.content == Content::Biggest {
         notes.push("Biggest files".to_owned());
     }
-    match directory.total.size().map_or(0, |size| size.unread_dirs) {
-        0 => {}
-        1 => notes.push("1 directory unreadable".to_owned()),
-        unread => notes.push(format!("{unread} directories unreadable")),
-    }
     if app.measuring_as_administrator() {
         notes.push("measuring as administrator".to_owned());
     } else if app.measuring_selected() {
         notes.push("measuring".to_owned());
     }
-    while notes.join(" · ").width() >= caption.width.into() {
+    match directory.total.size().map_or(0, |size| size.unread_dirs) {
+        0 => {}
+        1 => notes.push("1 directory unreadable".to_owned()),
+        unread => notes.push(format!("{unread} directories unreadable")),
+    }
+    let caption = beside_gutter(caption);
+    while notes.join(" · ").width() > caption.width.into() {
         notes.pop();
     }
-    let notes = format!(" {}", notes.join(" · "));
-    buffer.set_span(caption.x, caption.y, &notes.dim(), caption.width);
+    buffer.set_string(caption.x, caption.y, notes.join(" · "), style::QUIET);
 
     if let Some(text) = instead_of_rows(app, selected) {
         return message(buffer, area, text);
@@ -326,12 +444,12 @@ fn draw_view(buffer: &mut Buffer, area: Rect, app: &App, selected: &Selected, no
         let Some((name, bytes, label)) = content(app, selected, index, now) else {
             break;
         };
-        let gutter = if index == cursor { "›" } else { " " };
+        let gutter = if index == cursor { " › " } else { "   " };
         let share = bytes as f64 / largest.max(1) as f64;
-        let line = row_line(row.width, gutter, name.into(), Some(share), &label);
+        let line = row_line(row.width, gutter, name, Some(share), &label);
         buffer.set_line(row.x, row.y, &line, row.width);
-        if index == cursor && selected.has_keys {
-            buffer.set_style(row, Modifier::REVERSED);
+        if index == cursor {
+            highlight(buffer, row, selected.has_keys);
         }
     }
 }
@@ -341,15 +459,16 @@ fn content(
     selected: &Selected,
     index: usize,
     now: SystemTime,
-) -> Option<(String, u64, Label)> {
+) -> Option<(Span<'static>, u64, Label)> {
     let directory = &selected.directory;
     let (path, name, bytes, label) = match selected.content {
         Content::Inside => {
             let row = directory.rows.as_ref()?.get(index)?;
-            let mut name = shown_name(&row.entry.name);
-            if row.entry.kind != Kind::File {
-                name.push('/');
-            }
+            let name = shown_name(&row.entry.name);
+            let name = match row.entry.kind {
+                Kind::File => name.into(),
+                _ => Span::styled(name + "/", style::DIRECTORY),
+            };
             let label = kind_label(&row.entry.kind).unwrap_or_else(|| label(row.shown, now));
             let path = directory.path.join(&row.entry.name);
             (path, name, row.shown.bytes(), label)
@@ -359,7 +478,7 @@ fn content(
             let below = file.path.strip_prefix(&directory.path);
             let name = shown_name(below.unwrap_or(&file.path).as_os_str());
             let label = label(*shown, now);
-            (file.path.clone(), name, file.bytes, label)
+            (file.path.clone(), name.into(), file.bytes, label)
         }
     };
     let label = app.removing(&path).map_or(label, removing_label);
@@ -386,36 +505,42 @@ fn row_line<'a>(
     label: &Label,
 ) -> Line<'a> {
     let width = usize::from(width);
-    let value = shorten(&label.value, width / 2);
-    let value = format!("{value:>VALUE$}");
+    let size = label.size(width / 2);
     let bar = match share {
         Some(share) if width >= WITH_BARS => {
             let room = (width / 6).min(20);
             let halves = (share * (room * 2) as f64).round() as usize;
             let bar = "━".repeat(halves / 2) + ["", "╸"][halves % 2];
-            fill(&bar, (room + VALUE + 1).saturating_sub(value.width()))
+            fill(&bar, (room + 1 + VALUE + MARK).saturating_sub(size.width()))
         }
         _ => String::new(),
     };
-    let room = width - 2 - bar.width() - value.width() - MARK - AGE;
+    let around_name = gutter.width() + 1 + bar.width() + size.width() + usize::from(DOT);
+    let room = width - around_name;
     let name = Span::styled(fill(&shorten(&name.content, room), room), name.style);
-    let end = fill(label.mark, MARK) + &fill(&label.age, AGE);
     Line::from(vec![
         gutter.into(),
         name,
         " ".into(),
-        bar.blue(),
-        Span::styled(value + &end, label.style()),
+        Span::styled(bar, style::ACCENT),
+        Span::styled(size, label.style()),
+        label.dot(),
     ])
 }
 
+fn beside_gutter(area: Rect) -> Rect {
+    Rect {
+        x: area.x + VIEW_GUTTER,
+        width: area.width - VIEW_GUTTER,
+        ..area
+    }
+}
+
 fn message(buffer: &mut Buffer, area: Rect, text: &str) {
-    let [_, text_area] = Layout::vertical([Constraint::Length(2), Constraint::Fill(1)]).areas(area);
-    let [_, text_area] =
-        Layout::horizontal([Constraint::Length(1), Constraint::Fill(1)]).areas(text_area);
+    let [_, _, body] = header_caption_body(area);
     Paragraph::new(text)
         .wrap(Wrap { trim: true })
-        .render(text_area, buffer);
+        .render(beside_gutter(body), buffer);
 }
 
 fn scrolled(len: usize, cursor: usize, height: u16) -> usize {
@@ -425,11 +550,40 @@ fn scrolled(len: usize, cursor: usize, height: u16) -> usize {
         .min(len.saturating_sub(height))
 }
 
+#[derive(Clone, Copy)]
+enum Freshness {
+    Fresh,
+    Recent,
+    Old,
+    FromTheFuture,
+}
+
+impl Freshness {
+    fn of(at: SystemTime, now: SystemTime) -> Freshness {
+        match now.duration_since(at) {
+            Ok(past) if past.as_secs() <= 60 => Freshness::Fresh,
+            Ok(past) if past.as_secs() <= 10 * 60 => Freshness::Recent,
+            Ok(_) => Freshness::Old,
+            Err(ahead) if ahead.duration().as_secs() <= 60 => Freshness::Fresh,
+            Err(_) => Freshness::FromTheFuture,
+        }
+    }
+
+    fn dot(self) -> Span<'static> {
+        match self {
+            Freshness::Fresh => Span::styled("•", style::FRESH),
+            Freshness::Recent => Span::styled("•", style::RECENT),
+            Freshness::Old => Span::styled("•", style::OLD),
+            Freshness::FromTheFuture => "?".into(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Label {
     value: String,
     mark: &'static str,
-    age: String,
+    freshness: Option<Freshness>,
     dim: bool,
 }
 
@@ -441,18 +595,17 @@ impl Label {
         }
     }
 
-    fn compact(&self) -> String {
-        let gap = if self.age.is_empty() { 0 } else { MARK };
-        let mark = fill(self.mark, gap);
-        format!("{}{mark}{}", self.value, self.age)
+    fn size(&self, widest_value: usize) -> String {
+        let value = shorten(&self.value, widest_value);
+        format!("{value:>VALUE$}{}", fill(self.mark, MARK))
+    }
+
+    fn dot(&self) -> Span<'static> {
+        self.freshness.map_or(" ".into(), Freshness::dot)
     }
 
     fn style(&self) -> Style {
-        if self.dim {
-            Style::new().dim()
-        } else {
-            Style::new()
-        }
+        if self.dim { style::QUIET } else { Style::new() }
     }
 }
 
@@ -493,23 +646,15 @@ fn label(shown: Shown, now: SystemTime) -> Label {
             dim: true,
             ..Label::bytes(size.bytes)
         },
-        Shown::Ended(remembered) => {
-            let age = match now.duration_since(remembered.at) {
-                Ok(past) => age(past),
-                Err(error) if age(error.duration()).is_empty() => String::new(),
-                Err(_) => "?".to_owned(),
-            };
-            Label {
-                mark: if remembered.size.unread_dirs > 0 {
-                    "+"
-                } else {
-                    ""
-                },
-                dim: !age.is_empty(),
-                age,
-                ..Label::bytes(remembered.size.bytes)
-            }
-        }
+        Shown::Ended(remembered) => Label {
+            mark: if remembered.size.unread_dirs > 0 {
+                "+"
+            } else {
+                ""
+            },
+            freshness: Some(Freshness::of(remembered.at, now)),
+            ..Label::bytes(remembered.size.bytes)
+        },
         Shown::NoAccess => Label {
             value: "no access".to_owned(),
             ..Label::default()
@@ -517,16 +662,18 @@ fn label(shown: Shown, now: SystemTime) -> Label {
     }
 }
 
-fn age(past: Duration) -> String {
-    let seconds = past.as_secs();
-    let minutes = seconds / 60;
+fn age(at: SystemTime, now: SystemTime) -> String {
+    let minutes = now.duration_since(at).unwrap_or_default().as_secs() / 60;
     let (hours, days) = (minutes / 60, minutes / 60 / 24);
-    match () {
-        () if seconds <= 60 => String::new(),
-        () if hours == 0 => format!("{minutes}m"),
-        () if days == 0 => format!("{hours}h"),
-        () if days < 365 => format!("{days}d"),
-        () => format!("{}y", days / 365),
+    match Freshness::of(at, now) {
+        Freshness::Fresh => String::new(),
+        Freshness::FromTheFuture => "?".to_owned(),
+        Freshness::Recent | Freshness::Old => match () {
+            () if hours == 0 => format!("{minutes}m"),
+            () if days == 0 => format!("{hours}h"),
+            () if days < 365 => format!("{days}d"),
+            () => format!("{}y", days / 365),
+        },
     }
 }
 

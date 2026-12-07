@@ -74,6 +74,7 @@ pub struct App {
     pub(crate) selected: Option<Selected>,
     pub(crate) removal: Removal,
     pub(crate) message: Option<String>,
+    pub(crate) help_is_open: bool,
     home: PathBuf,
     is_administrator: bool,
     walks: Walks,
@@ -146,6 +147,7 @@ enum Action {
     CloseInNavigation(PathBuf),
     SwitchPane,
     SwitchContent,
+    SwitchHelp,
     Ask(How, Located),
     Refuse(PathBuf, Refusal),
     Type(char),
@@ -169,6 +171,7 @@ impl App {
             selected: None,
             removal: Removal::Idle,
             message: None,
+            help_is_open: false,
             home,
             is_administrator,
             walks: Walks::AheadResting { since: now },
@@ -181,7 +184,9 @@ impl App {
         let mut effects = Vec::new();
         match input {
             Input::Key(key) => {
-                self.message = None;
+                if !self.help_is_open {
+                    self.message = None;
+                }
                 if let Some(action) = self.action(key, now) {
                     self.perform(action, now, &mut effects);
                 }
@@ -296,6 +301,13 @@ impl App {
     }
 
     fn action(&self, key: Key, now: SystemTime) -> Option<Action> {
+        if self.help_is_open {
+            return match key {
+                Key::Char('h') | Key::Escape => Some(Action::SwitchHelp),
+                Key::Char('q') | Key::Interrupt => Some(Action::Quit),
+                _ => None,
+            };
+        }
         match (key, &self.removal) {
             (Key::Interrupt, _) => Some(Action::Quit),
             (_, Removal::Idle) => match key {
@@ -340,6 +352,7 @@ impl App {
     fn pane_action(&self, key: Key) -> Option<Action> {
         match (key, &self.selected) {
             (Key::Char('q'), _) => Some(Action::Quit),
+            (Key::Char('h'), _) => Some(Action::SwitchHelp),
             (Key::Tab, Some(_)) => Some(Action::SwitchPane),
             (Key::Char('b'), Some(_)) => Some(Action::SwitchContent),
             (_, Some(selected)) if selected.has_keys => selected.action(key),
@@ -406,6 +419,7 @@ impl App {
                     };
                 }
             }
+            Action::SwitchHelp => self.help_is_open = !self.help_is_open,
             Action::Ask(how, entry) => {
                 let answer = match how {
                     How::Trash => Answer::Yes,
