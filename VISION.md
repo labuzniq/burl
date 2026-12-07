@@ -7,16 +7,16 @@ It owns exactly one thing: the way from "what is big?" to "that can go", one dir
 
 ## Two panes, one selected directory
 
-The sidebar takes at least a quarter of the width, grows with the names in it up to half, starts at root, and reaches every directory with the arrow keys.
-Space selects a directory, and the main window shows the sizes of what is in it.
+Navigation always takes 45 percent of the width, starts at root, and reaches every directory with the arrow keys.
+Space selects a directory, and View shows the sizes of what is in it.
 When the cursor rests on a directory, `burl` starts to measure it, and stops when the cursor moves on.
-The person can also move into the main window and open a directory from its row; the sidebar follows.
+The person can also move into View and open a directory from its row; Navigation follows.
 Both panes always agree on which directory is selected, and the same keys do the same thing in both.
-A directory that has been measured shows its size in the sidebar too.
+A directory that has been measured shows its size in Navigation too.
 
-## The main window is flat
+## View is flat
 
-The main window never renders a tree.
+View never renders a tree.
 It shows the files and directories directly inside the selected directory, one row each, with a size.
 The size of a directory is the sum of everything below it, at any depth.
 One key switches to the biggest files anywhere below the selected directory, as a flat list with paths.
@@ -71,5 +71,5 @@ It is not a cleaner that finds junk, not a disk monitor and not an app with its 
 It targets macOS.
 Paths, file names and sizes from a real person's machine stay out of this repo.
 
-A change aligns when it shortens the way from "what is big?" to "that can go", keeps the main window flat, keeps every size true or marked, and leaves arrow keys and Space enough to find what is big.
-A change should be resisted when it renders a tree in the main window, delays the first sizes, shows an old, unfinished or incomplete number as a final one, picks or batches what to delete, erases without a typed name, deletes with administrator rights, or adds an option that no real use asked for.
+A change aligns when it shortens the way from "what is big?" to "that can go", keeps View flat, keeps every size true or marked, and leaves arrow keys and Space enough to find what is big.
+A change should be resisted when it renders a tree in View, delays the first sizes, shows an old, unfinished or incomplete number as a final one, picks or batches what to delete, erases without a typed name, deletes with administrator rights, or adds an option that no real use asked for.

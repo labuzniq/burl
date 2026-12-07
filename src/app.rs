@@ -11,9 +11,9 @@ use crate::{
     directory::{BigRow, Directory, Rows, Shown},
     memory::Memory,
     model::{Entry, Kind, Located, Report},
+    navigation::Navigation,
     notes,
     remove::{How, Refusal, Stopped, name_matches, shown_name},
-    sidebar::Sidebar,
 };
 
 const REST: Duration = Duration::from_millis(150);
@@ -70,10 +70,11 @@ pub enum Effect {
 
 pub struct App {
     pub(crate) memory: Memory,
-    pub(crate) sidebar: Sidebar,
+    pub(crate) navigation: Navigation,
     pub(crate) selected: Option<Selected>,
     pub(crate) removal: Removal,
     pub(crate) message: Option<String>,
+    pub(crate) help_is_open: bool,
     home: PathBuf,
     is_administrator: bool,
     walks: Walks,
@@ -125,27 +126,28 @@ impl Walks {
 
 pub(crate) struct Selected {
     pub directory: Directory,
-    pub view: View,
+    pub content: Content,
     pub has_keys: bool,
     inside_cursor: Option<OsString>,
     biggest_cursor: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum View {
+pub(crate) enum Content {
     Inside,
     Biggest,
 }
 
 enum Action {
-    PointInSidebar(PathBuf),
-    PointInMain(usize),
+    PointInNavigation(PathBuf),
+    PointInView(usize),
     Select(PathBuf),
     GoOutTo(PathBuf, OsString),
-    OpenInSidebar,
-    CloseInSidebar(PathBuf),
+    OpenInNavigation,
+    CloseInNavigation(PathBuf),
     SwitchPane,
-    SwitchView,
+    SwitchContent,
+    SwitchHelp,
     Ask(How, Located),
     Refuse(PathBuf, Refusal),
     Type(char),
@@ -165,10 +167,11 @@ impl App {
     ) -> (App, Vec<Effect>) {
         let app = App {
             memory,
-            sidebar: Sidebar::new(),
+            navigation: Navigation::new(),
             selected: None,
             removal: Removal::Idle,
             message: None,
+            help_is_open: false,
             home,
             is_administrator,
             walks: Walks::AheadResting { since: now },
@@ -181,7 +184,9 @@ impl App {
         let mut effects = Vec::new();
         match input {
             Input::Key(key) => {
-                self.message = None;
+                if !self.help_is_open {
+                    self.message = None;
+                }
                 if let Some(action) = self.action(key, now) {
                     self.perform(action, now, &mut effects);
                 }
@@ -193,10 +198,10 @@ impl App {
                 if listed.is_err() {
                     self.memory.forget_tree(&path);
                 }
-                let cursor = self.sidebar.cursor.clone();
-                self.sidebar.listed(path, listed);
-                if self.sidebar.cursor != cursor {
-                    self.sidebar_moved(now, &mut effects);
+                let cursor = self.navigation.cursor.clone();
+                self.navigation.listed(path, listed);
+                if self.navigation.cursor != cursor {
+                    self.navigation_moved(now, &mut effects);
                 }
             }
             Input::Removed(result) => self.removed(result, now, &mut effects),
@@ -281,7 +286,7 @@ impl App {
     fn under_cursor(&self) -> Option<Located> {
         match &self.selected {
             Some(selected) if selected.has_keys => selected.under_cursor(),
-            _ => self.sidebar.under_cursor(),
+            _ => self.navigation.under_cursor(),
         }
     }
 
@@ -296,6 +301,13 @@ impl App {
     }
 
     fn action(&self, key: Key, now: SystemTime) -> Option<Action> {
+        if self.help_is_open {
+            return match key {
+                Key::Char('h') | Key::Escape => Some(Action::SwitchHelp),
+                Key::Char('q') | Key::Interrupt => Some(Action::Quit),
+                _ => None,
+            };
+        }
         match (key, &self.removal) {
             (Key::Interrupt, _) => Some(Action::Quit),
             (_, Removal::Idle) => match key {
@@ -320,9 +332,12 @@ impl App {
     }
 
     fn ask(&self, how: How) -> Option<Action> {
-        let in_main = self.selected.as_ref().is_some_and(|s| s.has_keys);
-        if !in_main && self.sidebar.cursor.parent().is_none() {
-            return Some(Action::Refuse(self.sidebar.cursor.clone(), Refusal::Root));
+        let in_view = self.selected.as_ref().is_some_and(|s| s.has_keys);
+        if !in_view && self.navigation.cursor.parent().is_none() {
+            return Some(Action::Refuse(
+                self.navigation.cursor.clone(),
+                Refusal::Root,
+            ));
         }
         let entry = self.under_cursor()?;
         if self.is_administrator {
@@ -337,21 +352,25 @@ impl App {
     fn pane_action(&self, key: Key) -> Option<Action> {
         match (key, &self.selected) {
             (Key::Char('q'), _) => Some(Action::Quit),
+            (Key::Char('h'), _) => Some(Action::SwitchHelp),
             (Key::Tab, Some(_)) => Some(Action::SwitchPane),
-            (Key::Char('b'), Some(_)) => Some(Action::SwitchView),
+            (Key::Char('b'), Some(_)) => Some(Action::SwitchContent),
             (_, Some(selected)) if selected.has_keys => selected.action(key),
             (Key::Char(' '), selected) => {
-                let path = &self.sidebar.cursor;
+                let path = &self.navigation.cursor;
                 let is_selected = selected.as_ref().is_some_and(|s| s.directory.path == *path);
                 let runs = is_selected && self.measuring_selected();
-                (!runs).then(|| Action::Select(self.sidebar.directory().to_owned()))
+                (!runs).then(|| Action::Select(self.navigation.directory().to_owned()))
             }
-            (Key::Up, _) => self.sidebar.beside(-1).map(Action::PointInSidebar),
-            (Key::Down, _) => self.sidebar.beside(1).map(Action::PointInSidebar),
-            (Key::Right, _) => self.sidebar.can_enter().then_some(Action::OpenInSidebar),
+            (Key::Up, _) => self.navigation.beside(-1).map(Action::PointInNavigation),
+            (Key::Down, _) => self.navigation.beside(1).map(Action::PointInNavigation),
+            (Key::Right, _) => self
+                .navigation
+                .can_enter()
+                .then_some(Action::OpenInNavigation),
             (Key::Left, _) => {
-                let parent = self.sidebar.cursor.parent()?;
-                Some(Action::CloseInSidebar(parent.to_owned()))
+                let parent = self.navigation.cursor.parent()?;
+                Some(Action::CloseInNavigation(parent.to_owned()))
             }
             _ => None,
         }
@@ -359,32 +378,32 @@ impl App {
 
     fn perform(&mut self, action: Action, now: SystemTime, effects: &mut Vec<Effect>) {
         match action {
-            Action::PointInSidebar(path) => {
-                self.sidebar.cursor = path;
-                self.sidebar_moved(now, effects);
+            Action::PointInNavigation(path) => {
+                self.navigation.cursor = path;
+                self.navigation_moved(now, effects);
             }
-            Action::OpenInSidebar => {
-                let directory = self.sidebar.directory().to_owned();
-                if directory != self.sidebar.cursor {
+            Action::OpenInNavigation => {
+                let directory = self.navigation.directory().to_owned();
+                if directory != self.navigation.cursor {
                     self.reveal(&directory, effects);
                 }
-                match self.sidebar.enter() {
+                match self.navigation.enter() {
                     Some(path) => effects.push(Effect::ListDirectories(path)),
-                    None => self.sidebar_moved(now, effects),
+                    None => self.navigation_moved(now, effects),
                 }
             }
-            Action::CloseInSidebar(path) => {
-                self.sidebar.leave_to(path);
-                self.sidebar_moved(now, effects);
+            Action::CloseInNavigation(path) => {
+                self.navigation.leave_to(path);
+                self.navigation_moved(now, effects);
             }
-            Action::PointInMain(index) => {
+            Action::PointInView(index) => {
                 if let Some(selected) = &mut self.selected {
                     selected.point(index);
                 }
             }
             Action::Select(path) => self.select(path, None, now, effects),
             Action::GoOutTo(path, left) => {
-                self.sidebar.leave_to(path.clone());
+                self.navigation.leave_to(path.clone());
                 self.select(path, Some(left), now, effects);
             }
             Action::SwitchPane => {
@@ -392,14 +411,15 @@ impl App {
                     selected.has_keys = !selected.has_keys;
                 }
             }
-            Action::SwitchView => {
+            Action::SwitchContent => {
                 if let Some(selected) = &mut self.selected {
-                    selected.view = match selected.view {
-                        View::Inside => View::Biggest,
-                        View::Biggest => View::Inside,
+                    selected.content = match selected.content {
+                        Content::Inside => Content::Biggest,
+                        Content::Biggest => Content::Inside,
                     };
                 }
             }
+            Action::SwitchHelp => self.help_is_open = !self.help_is_open,
             Action::Ask(how, entry) => {
                 let answer = match how {
                     How::Trash => Answer::Yes,
@@ -463,7 +483,7 @@ impl App {
             selected => {
                 *selected = Some(Selected {
                     directory,
-                    view: View::Inside,
+                    content: Content::Inside,
                     has_keys: selected.as_ref().is_some_and(|s| s.has_keys),
                     inside_cursor: cursor,
                     biggest_cursor: None,
@@ -493,11 +513,11 @@ impl App {
         self.stop_walk(effects);
         let mut nearest = path.as_path();
         if !partly {
-            effects.extend(self.sidebar.remove(&path).map(Effect::ListDirectories));
+            effects.extend(self.navigation.remove(&path).map(Effect::ListDirectories));
             nearest = path.parent().unwrap_or(nearest);
         }
         match &mut self.selected {
-            None => self.sidebar_moved(now, effects),
+            None => self.navigation_moved(now, effects),
             Some(s) if s.directory.path.starts_with(&path) && s.directory.path != nearest => {
                 self.select(nearest.to_owned(), None, now, effects);
             }
@@ -560,7 +580,7 @@ impl App {
     }
 
     fn reveal(&mut self, path: &Path, effects: &mut Vec<Effect>) {
-        let lists = self.sidebar.reveal(path);
+        let lists = self.navigation.reveal(path);
         effects.extend(lists.into_iter().map(Effect::ListDirectories));
     }
 
@@ -577,7 +597,7 @@ impl App {
         self.walks = Walks::Quiet;
     }
 
-    fn sidebar_moved(&mut self, now: SystemTime, effects: &mut Vec<Effect>) {
+    fn navigation_moved(&mut self, now: SystemTime, effects: &mut Vec<Effect>) {
         let since = self.resting_since(now);
         if let Walks::SelectedRunning {
             ahead_waiting_since,
@@ -593,12 +613,12 @@ impl App {
 
     fn resting_since(&self, now: SystemTime) -> Option<SystemTime> {
         let selected = self.selected.as_ref().map(|s| s.directory.path.as_path());
-        (selected != Some(self.sidebar.directory())).then_some(now)
+        (selected != Some(self.navigation.directory())).then_some(now)
     }
 
     fn measure_ahead(&mut self, now: SystemTime, effects: &mut Vec<Effect>) {
         if self.rest_left(now) == Some(Duration::ZERO) {
-            let path = self.sidebar.directory().to_owned();
+            let path = self.navigation.directory().to_owned();
             let id = self.start_walk(path.clone(), effects);
             self.walks = Walks::AheadRunning(id, Directory::new(path, &self.memory, now));
         }
@@ -629,7 +649,7 @@ impl App {
             _ => return,
         };
         if directory.total == Shown::NoAccess {
-            self.sidebar.no_access(directory.path.clone());
+            self.navigation.no_access(directory.path.clone());
         }
         self.walks = next;
     }
@@ -664,10 +684,10 @@ impl Question {
 impl Selected {
     fn action(&self, key: Key) -> Option<Action> {
         match key {
-            Key::Up => Some(Action::PointInMain(self.cursor()?.checked_sub(1)?)),
+            Key::Up => Some(Action::PointInView(self.cursor()?.checked_sub(1)?)),
             Key::Down => {
                 let next = self.cursor()? + 1;
-                (next < self.len()).then_some(Action::PointInMain(next))
+                (next < self.len()).then_some(Action::PointInView(next))
             }
             Key::Right | Key::Char(' ') => {
                 let entry = self.under_cursor()?;
@@ -688,12 +708,12 @@ impl Selected {
 
     fn under_cursor(&self) -> Option<Located> {
         let cursor = self.cursor()?;
-        match self.view {
-            View::Inside => {
+        match self.content {
+            Content::Inside => {
                 let row = self.directory.rows.as_ref()?.get(cursor)?;
                 Some(row.entry.inside(&self.directory.path))
             }
-            View::Biggest => {
+            Content::Biggest => {
                 let BigRow { file, .. } = self.directory.biggest.get(cursor)?;
                 Some(Located {
                     path: file.path.clone(),
@@ -705,16 +725,16 @@ impl Selected {
     }
 
     pub fn len(&self) -> usize {
-        match self.view {
-            View::Inside => self.directory.rows.as_ref().map_or(0, Rows::len),
-            View::Biggest => self.directory.biggest.len(),
+        match self.content {
+            Content::Inside => self.directory.rows.as_ref().map_or(0, Rows::len),
+            Content::Biggest => self.directory.biggest.len(),
         }
     }
 
     pub fn cursor(&self) -> Option<usize> {
-        let place = match self.view {
-            View::Inside => self.inside_place(),
-            View::Biggest => self.biggest_place(),
+        let place = match self.content {
+            Content::Inside => self.inside_place(),
+            Content::Biggest => self.biggest_place(),
         };
         (self.len() > 0).then(|| place.unwrap_or(0))
     }
@@ -731,9 +751,9 @@ impl Selected {
     }
 
     fn point(&mut self, index: usize) {
-        match self.view {
-            View::Inside => self.point_inside(index),
-            View::Biggest => self.point_biggest(index),
+        match self.content {
+            Content::Inside => self.point_inside(index),
+            Content::Biggest => self.point_biggest(index),
         }
     }
 
