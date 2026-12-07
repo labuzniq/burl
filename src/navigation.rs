@@ -7,7 +7,7 @@ use std::{
 
 use crate::model::{Entry, Kind, Located};
 
-pub(crate) struct Sidebar {
+pub(crate) struct Navigation {
     pub cursor: PathBuf,
     open: HashMap<PathBuf, Branch>,
 }
@@ -26,9 +26,9 @@ pub(crate) struct Line<'a> {
     pub no_access: bool,
 }
 
-impl Sidebar {
-    pub fn new() -> Sidebar {
-        Sidebar {
+impl Navigation {
+    pub fn new() -> Navigation {
+        Navigation {
             cursor: "/".into(),
             open: HashMap::from([("/".into(), Branch::Revealing(None))]),
         }

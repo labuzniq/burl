@@ -368,7 +368,7 @@ fn the_biggest_files_are_the_largest_200_and_a_shared_file_is_there_once() {
 }
 
 #[test]
-fn the_sidebar_lists_directories_by_name() {
+fn navigation_lists_directories_by_name() {
     let tree = Tree::new();
     for dir in ["b", ".hidden", "a", "c"] {
         tree.dir(dir);

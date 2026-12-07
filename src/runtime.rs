@@ -36,7 +36,7 @@ use crate::{
     listing,
     memory::Memory,
     remove::{self, shown_name},
-    view,
+    screen,
     walk::Walk,
 };
 
@@ -200,7 +200,7 @@ fn interact(
         waiting_to_draw = !pressed && drawn.elapsed() < FRAME;
         if !waiting_to_draw {
             let mut whole = false;
-            terminal.draw(|frame| whole = view::draw(frame, app, SystemTime::now()))?;
+            terminal.draw(|frame| whole = screen::draw(frame, app, SystemTime::now()))?;
             app.drawn(whole, SystemTime::now());
             drawn = Instant::now();
         }

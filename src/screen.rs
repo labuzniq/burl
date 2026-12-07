@@ -12,11 +12,11 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    app::{Answer, App, Key, Question, Removal, Selected, View},
+    app::{Answer, App, Content, Key, Question, Removal, Selected},
     directory::{BigRow, Shown},
     model::Kind,
+    navigation,
     remove::{How, shown_name},
-    sidebar,
 };
 
 const SMALLEST: (u16, u16) = (60, 15);
@@ -49,8 +49,8 @@ const MARK: usize = 2;
 const AGE: usize = 4;
 const READABLE_NAME: usize = 10;
 const WITH_BARS: usize = 64;
-const SMALLEST_MAIN: u16 = 40;
-const SIDEBAR_STEP: usize = 2;
+const SMALLEST_VIEW: u16 = 40;
+const NAVIGATION_STEP: usize = 2;
 
 /// Draws a frame, and says whether the window is large enough for it.
 ///
@@ -69,9 +69,9 @@ pub fn draw(frame: &mut Frame, app: &App, now: SystemTime) -> bool {
         }
         Removal::Idle | Removal::Running(..) => (KEYS, None),
     };
-    let footer_height = key_lines(keys, width, |_| true).len() as u16;
+    let help_bar_height = key_lines(keys, width, |_| true).len() as u16;
     let question_height = question.as_ref().map_or(0, Vec::len) as u16;
-    let height = SMALLEST.1.max(question_height + footer_height);
+    let height = SMALLEST.1.max(question_height + help_bar_height);
     if area.width < width || area.height < height {
         let [purpose, way_out] = match question {
             Some(_) => [" to show the question", " Esc keeps the entry."],
@@ -85,39 +85,39 @@ pub fn draw(frame: &mut Frame, app: &App, now: SystemTime) -> bool {
         text.render(area, buffer);
         return false;
     }
-    let notice = question.unwrap_or_else(|| notice(app, area.width, area.height - footer_height));
-    let [panes, notice_area, footer] = Layout::vertical([
+    let notice = question.unwrap_or_else(|| notice(app, area.width, area.height - help_bar_height));
+    let [panes, notice_area, help_bar] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(notice.len() as u16),
-        Constraint::Length(footer_height),
+        Constraint::Length(help_bar_height),
     ])
     .areas(area);
-    let lines = app.sidebar.lines();
+    let lines = app.navigation.lines();
     let wanted = wanted_width(&lines);
     let smallest = area.width / 4 - 1;
-    let largest = (area.width / 2).min(area.width - 1 - SMALLEST_MAIN);
-    let sidebar_width = u16::try_from(wanted).unwrap_or(u16::MAX);
-    let [sidebar, line, main] = Layout::horizontal([
-        Constraint::Length(sidebar_width.clamp(smallest, largest)),
+    let largest = (area.width / 2).min(area.width - 1 - SMALLEST_VIEW);
+    let navigation_width = u16::try_from(wanted).unwrap_or(u16::MAX);
+    let [navigation, split_bar, view] = Layout::horizontal([
+        Constraint::Length(navigation_width.clamp(smallest, largest)),
         Constraint::Length(1),
         Constraint::Fill(1),
     ])
     .areas(panes);
 
-    draw_sidebar(buffer, sidebar, app, &lines, wanted, now);
-    for y in line.rows() {
+    draw_navigation(buffer, navigation, app, &lines, wanted, now);
+    for y in split_bar.rows() {
         buffer.set_span(y.x, y.y, &"│".dim(), 1);
     }
     match &app.selected {
-        Some(selected) => draw_main(buffer, main, app, selected, now),
-        None => message(buffer, main, "Press Space to show what is in a directory."),
+        Some(selected) => draw_view(buffer, view, app, selected, now),
+        None => message(buffer, view, "Press Space to show what is in a directory."),
     }
     Clear.render(notice_area, buffer);
     Paragraph::new(notice).render(notice_area, buffer);
     let keys = key_lines(keys, area.width, |keys| {
         keys.iter().any(|key| app.works(*key, now))
     });
-    Paragraph::new(keys).render(footer, buffer);
+    Paragraph::new(keys).render(help_bar, buffer);
     true
 }
 
@@ -188,40 +188,40 @@ fn key_lines(keys: &[Hint], width: u16, works: impl Fn(&[Key]) -> bool) -> Vec<L
     lines
 }
 
-fn sidebar_name(line: &sidebar::Line) -> String {
+fn navigation_name(line: &navigation::Line) -> String {
     shown_name(line.path.file_name().unwrap_or(line.path.as_os_str()))
 }
 
-fn wanted_width(lines: &[sidebar::Line]) -> usize {
+fn wanted_width(lines: &[navigation::Line]) -> usize {
     lines.iter().fold(0, |widest, line| {
-        let indent = line.depth.saturating_sub(1) * SIDEBAR_STEP;
+        let indent = line.depth.saturating_sub(1) * NAVIGATION_STEP;
         let around_name = 1 + indent + 1 + VALUE + MARK + AGE;
         let name = line.path.file_name().unwrap_or(line.path.as_os_str());
         let columns_at_most = name.len();
         if around_name + columns_at_most <= widest {
             return widest;
         }
-        widest.max(around_name + sidebar_name(line).width())
+        widest.max(around_name + navigation_name(line).width())
     })
 }
 
-fn draw_sidebar(
+fn draw_navigation(
     buffer: &mut Buffer,
     area: Rect,
     app: &App,
-    lines: &[sidebar::Line],
+    lines: &[navigation::Line],
     wanted: usize,
     now: SystemTime,
 ) {
     let cursor = lines
         .iter()
-        .position(|line| line.path == app.sidebar.cursor);
+        .position(|line| line.path == app.navigation.cursor);
     let cursor = cursor.unwrap_or(0);
     let selected = app.selected.as_ref().map(|s| &s.directory.path);
     let has_keys = !app.selected.as_ref().is_some_and(|s| s.has_keys);
     let width = usize::from(area.width);
 
-    let step = if width < 24 { 1 } else { SIDEBAR_STEP };
+    let step = if width < 24 { 1 } else { NAVIGATION_STEP };
     let indent = |depth: usize| depth.saturating_sub(1) * step;
     let deepest = width - 1 - READABLE_NAME;
     let hidden_indent = if wanted <= width {
@@ -241,7 +241,7 @@ fn draw_sidebar(
             (false, true) => "•",
             (false, false) => " ",
         };
-        let name = sidebar_name(line);
+        let name = navigation_name(line);
         let measuring = app.measuring().filter(|d| d.path == line.path);
         let label = match (measuring, app.memory.get(&line.path), line.kind) {
             (Some(directory), _, _) => label(directory.total, now),
@@ -281,7 +281,7 @@ fn draw_sidebar(
     }
 }
 
-fn draw_main(buffer: &mut Buffer, area: Rect, app: &App, selected: &Selected, now: SystemTime) {
+fn draw_view(buffer: &mut Buffer, area: Rect, app: &App, selected: &Selected, now: SystemTime) {
     let directory = &selected.directory;
     let [header, caption, body] = Layout::vertical([
         Constraint::Length(1),
@@ -297,7 +297,7 @@ fn draw_main(buffer: &mut Buffer, area: Rect, app: &App, selected: &Selected, no
     buffer.set_line(header.x, header.y, &line, header.width);
 
     let mut notes = Vec::new();
-    if selected.view == View::Biggest {
+    if selected.content == Content::Biggest {
         notes.push("Biggest files".to_owned());
     }
     match directory.total.size().map_or(0, |size| size.unread_dirs) {
@@ -343,8 +343,8 @@ fn content(
     now: SystemTime,
 ) -> Option<(String, u64, Label)> {
     let directory = &selected.directory;
-    let (path, name, bytes, label) = match selected.view {
-        View::Inside => {
+    let (path, name, bytes, label) = match selected.content {
+        Content::Inside => {
             let row = directory.rows.as_ref()?.get(index)?;
             let mut name = shown_name(&row.entry.name);
             if row.entry.kind != Kind::File {
@@ -354,7 +354,7 @@ fn content(
             let path = directory.path.join(&row.entry.name);
             (path, name, row.shown.bytes(), label)
         }
-        View::Biggest => {
+        Content::Biggest => {
             let BigRow { file, shown } = directory.biggest.get(index)?;
             let below = file.path.strip_prefix(&directory.path);
             let name = shown_name(below.unwrap_or(&file.path).as_os_str());
@@ -368,13 +368,13 @@ fn content(
 
 fn instead_of_rows(app: &App, selected: &Selected) -> Option<&'static str> {
     let directory = &selected.directory;
-    match (&directory.rows, selected.view) {
+    match (&directory.rows, selected.content) {
         _ if directory.total == Shown::NoAccess => Some("This directory cannot be read."),
         (None, _) => Some("Opening the directory."),
         _ if selected.len() > 0 => None,
-        (_, View::Inside) => Some("This directory is empty."),
-        (_, View::Biggest) if app.measuring_selected() => Some("Looking for files."),
-        (_, View::Biggest) => Some("There are no files below this directory."),
+        (_, Content::Inside) => Some("This directory is empty."),
+        (_, Content::Biggest) if app.measuring_selected() => Some("Looking for files."),
+        (_, Content::Biggest) => Some("There are no files below this directory."),
     }
 }
 

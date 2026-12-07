@@ -2,19 +2,13 @@
 
 This spec fills in what `VISION.md` leaves open for the interface: the keys, the marks, and the rules that keep a size true.
 `burl --json` and `burl trash` are not part of it.
-
-## Words
-
-- **Cursor**: the highlighted row of a pane. Each pane has one.
-- **Selected directory**: the directory that the main window shows. Nothing is selected until the person presses Space.
-- **Walk**: one measurement of one directory and everything below it.
-- **Remembered size**: a size from a walk that has ended, in this run or an earlier one.
+`GLOSSARY.md` defines the words.
 
 ## Start
 
 1. `burl` checks Full Disk Access. Without it, `burl` prints the steps to grant it, names the terminal app, and exits with status 1.
-2. The sidebar shows `/` with the directories directly inside it. The cursor is on `/`.
-3. The main window says that Space shows what is in a directory.
+2. Navigation shows `/` with the directories directly inside it. The cursor is on `/`.
+3. View says that Space shows what is in a directory.
 
 ## Keys
 
@@ -33,33 +27,33 @@ A key does the same thing in both panes.
 | `e` | Erase the entry under the cursor for good, after the person types its name. |
 | `q`, Ctrl-C | Quit. |
 
-In the main window, going in or out selects the directory, because the main window shows only the selected one.
-In the sidebar, going in or out moves only the cursor.
+In View, going in or out selects the directory, because View shows only the selected one.
+In Navigation, going in or out moves only the cursor.
 Space and Right do nothing on a file.
-On a second way to a directory, they go to that directory, and the sidebar follows.
-When the main window selects a directory, the sidebar opens the way to it and puts its cursor there.
-The footer lists only the keys that work at that moment.
+On a second way to a directory, they go to that directory, and Navigation follows.
+When View selects a directory, Navigation opens the way to it and puts its cursor there.
+The help bar lists only the keys that work at that moment.
 
-## Sidebar
+## Navigation
 
 - It takes at least 25 percent of the width, and grows to fit the longest name that is open in it, with its size.
-- It stops at half of the width, and always leaves 40 columns for the main window. A name that is still too long is shortened.
+- It stops at half of the width, and always leaves 40 columns for View. A name that is still too long is shortened.
 - It lists directories by name, hidden ones too, and never re-sorts while the cursor is in it.
 - Going into a directory shows its directories below it. Going out hides them.
 - A directory with a remembered size shows the size.
 - A directory is listed away from the key loop, so a slow one never blocks the keys.
 
-## Main window
+## View
 
 - One row for each entry directly inside the selected directory, largest first.
 - Rows appear as soon as the directory is listed. File sizes are final at once. Directory sizes grow while the walk runs.
 - The cursor stays on the same entry when rows re-sort. Until the person moves it, it stays on the first row.
 - The header shows the path and the total.
-- The biggest-files view shows up to 200 files with their paths relative to the selected directory, and grows with the walk.
+- The biggest-files list shows up to 200 files with their paths relative to the selected directory, and grows with the walk.
 
 ## Walks
 
-- A walk of the cursor's directory starts when the sidebar cursor has rested for 150 ms, and stops when the cursor moves on.
+- A walk of the cursor's directory starts when the Navigation cursor has rested for 150 ms, and stops when the cursor moves on.
 - Space on that directory keeps the walk that is already running.
 - A walk that measures ahead waits until the walk of the selected directory has ended.
 - Selecting another directory stops the walk of the one before.
@@ -98,13 +92,13 @@ Units are decimal, as in Finder. A mark never depends on color alone.
 
 ## Notes
 
-When the cursor is on a well-known folder, the line above the footer says what it is and what brings it back.
+When the cursor is on a well-known folder, the line above the help bar says what it is and what brings it back.
 A note that is wider than the window takes more lines; it is never shortened.
 If nothing brings it back, the note says so.
 
 ## Trash and erase
 
-- Both act on the one entry under the main window's cursor, also in the biggest-files view. In the sidebar they act on the directory under the cursor.
+- Both act on the one entry under the cursor of View, also in the biggest-files list. In Navigation they act on the directory under the cursor.
 - Both questions show the full path, on as many lines as it needs, and the size, with its marks.
 - `t` goes ahead only on `y`. `e` goes ahead only on Enter after the person typed the entry's name. Esc stops either one.
 - A name is shown in a form that can be typed: a character that cannot be seen is `?`, unless it is part of an emoji, and every kind of space is a plain one.
